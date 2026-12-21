@@ -1,0 +1,25 @@
+# Локальная конфигурация
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.venv/
+.tools/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+node_modules/
+dist/
+build/
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+experiments/results/
+*.dump
