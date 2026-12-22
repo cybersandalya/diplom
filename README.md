@@ -4,11 +4,26 @@
 
 **Рабочий прототип для локального стенда.** Портал принимает заявки на пять услуг, сохраняет их и показывает историю. Отдельная учётная запись согласует запросы на STAGE и PROD. Лаборатория сравнивает FIFO, SJF, Priority, Weighted и Combined в SimPy на копии очереди. В портале те же алгоритмы распределяют заявки Mock между двумя фоновыми исполнителями.
 
-Для показа на Windows x64 без Python, Node.js и Docker предусмотрена [автономная сборка](docs/laptop.md). Архив создаёт `build-portable.ps1`. Бинарные файлы в Git не хранятся.
+## Запуск из GitHub на Windows
 
-## Быстрый запуск
+Для того же стенда на ноутбуке нужны Git, Python 3.12 с командой `py`, Node.js 24 с npm и Docker Desktop с Linux-контейнерами. Запустите Docker Desktop. При первой установке выполните в PowerShell
 
-На подготовленном Windows-ПК откройте Docker Desktop, запустите `demo-git.cmd` и перейдите в [портал](http://127.0.0.1:8001). Если сервер уже запущен, достаточно открыть страницу. [Сценарий показа, формулы и проверенные числа](docs/demo.md).
+```powershell
+git clone https://github.com/cybersandalya/diplom.git
+Set-Location diplom
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+.\.venv\Scripts\python.exe -m backend.bootstrap
+.\demo-git.cmd
+```
+
+Откройте [портал](http://127.0.0.1:8001). Проверьте надпись **PostgreSQL** слева и метку **Локальный Git** на карточке репозитория. При первом запуске `backend.bootstrap` создаёт базу и применяет миграции. Сразу после клонирования без этого шага портал выберет SQLite. Учётные записи и заявки хранятся локально. На новом ПК зарегистрируйтесь заново. Для показа согласования создайте второго пользователя через `reviewer.cmd`.
+
+**Повторный запуск** — откройте Docker Desktop и запустите `demo-git.cmd` в папке проекта. Для проверки установки выполните `.\.venv\Scripts\python.exe -m pytest -q`. [Сценарий показа и формулы](docs/demo.md).
+
+## Другие варианты запуска
 
 | Запуск | Что произойдёт |
 | --- | --- |
@@ -18,16 +33,7 @@
 
 Запускайте один вариант за раз. Остановка сервера в терминале через Ctrl+C. В режиме Git заявка создаёт пустой bare-репозиторий в каталоге данных только по кнопке «Создать репозиторий». Адрес работает на этом компьютере. Подключение GitHub для заказанных ресурсов не требуется.
 
-Для первой установки из GitHub нужны Python 3.12 и Node.js 24 с npm. Из корня проекта в PowerShell выполнить
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm --prefix frontend ci
-npm --prefix frontend run build
-.\.venv\Scripts\python.exe -m pytest -q
-.\demo.cmd
-```
+Если на Windows x64 нельзя подготовить окружение, есть [резервный вариант с SQLite](docs/laptop.md).
 
 Для Linux или macOS
 
