@@ -38,6 +38,8 @@ import {
 import Charts from "./Charts";
 import "@fontsource-variable/manrope";
 import "./style.css";
+import Portal from "./Portal";
+import "./portal.css";
 
 const params = {
   arrival: ["Приход, с", 0, 86400],
@@ -59,8 +61,8 @@ const settings = {
   delta: ["δ · Нагрузка", 0, 10],
 } as const;
 const tabs = ["Сравнение", "Очередь", "Методика"];
-function App() {
-  const [draft, setDraft] = useState(initial);
+function Lab({ scenario, back }: { scenario: Scenario; back: () => void }) {
+  const [draft, setDraft] = useState(scenario);
   const [run, setRun] = useState<{ input: Scenario; results: Result[] }>();
   const [page, go] = useState(0);
   const [modal, open] = useState("");
@@ -119,7 +121,7 @@ function App() {
     }
   }
   useEffect(() => {
-    launch(initial);
+    launch(scenario);
   }, []);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -180,12 +182,12 @@ function App() {
     <>
       <header>
         <div className="wrap flex items-center">
-          <div className="brand">
+          <button className="brand" onClick={back} title="Вернуться в портал">
             <div>
               <Layers />
             </div>
             InfraFlow
-          </div>
+          </button>
           <nav>
             {tabs.map((t, i) => {
               const Icon = [ChartNoAxesCombined, ListOrdered, BookOpen][i];
@@ -202,13 +204,18 @@ function App() {
               );
             })}
           </nav>
-          <div className="mode">
-            <i />
-            Симуляция
-          </div>
+          <button className="link ml-auto" onClick={back}>
+            ← В портал
+          </button>
         </div>
       </header>
       <main className="wrap">
+        {scenario !== initial && draft.jobs === scenario.jobs && (
+          <div className="note mb-4">
+            Модель на основе заявок портала. Все заявки доступны с 0 с,
+            длительности заданы профилями. Изменения не влияют на портал.
+          </div>
+        )}
         <div className="flex items-center justify-between flex-wrap gap-4 mb-5">
           <div>
             <h1>{header}</h1>
@@ -504,6 +511,14 @@ function App() {
         </dialog>
       )}
     </>
+  );
+}
+function App() {
+  const [scenario, setScenario] = useState<Scenario>();
+  return scenario ? (
+    <Lab scenario={scenario} back={() => setScenario(undefined)} />
+  ) : (
+    <Portal compare={setScenario} />
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

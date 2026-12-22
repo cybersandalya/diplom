@@ -2,13 +2,34 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
-
-from scheduling.policies import Job, Config
+from scheduling.policies import Config, Job
 from scheduling.simulation import compare
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-app = FastAPI(title="InfraFlow • Моделирование", version="0.1.0")
+from .portal import lifespan, router
+
+app = FastAPI(
+    title="InfraFlow • Портал и моделирование", version="0.2.0", lifespan=lifespan
+)
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+)
+app.include_router(router)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    # Не возвращаем введённый пароль в ошибке валидации.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Проверьте заполнение полей и допустимые значения."},
+    )
+
+
 Limit = Annotated[int, Field(ge=1, le=128)]
 Weight = Annotated[float, Field(ge=0, le=10)]
 

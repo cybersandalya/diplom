@@ -1,0 +1,508 @@
+.portal {
+  --side: 222px;
+  min-height: 100vh;
+  background: #f6f8fc;
+}
+.portal aside {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--side);
+  background: #12203a;
+  color: #cad5eb;
+  display: flex;
+  flex-direction: column;
+  padding: 0 15px 25px;
+  z-index: 2;
+}
+.portal .brand {
+  height: 74px;
+  padding: 0 11px;
+  color: white;
+}
+.portal aside section {
+  margin-top: 30px;
+}
+.portal aside small {
+  display: block;
+  color: #90a2c2;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 1.55px;
+  padding: 0 13px 10px;
+}
+.portal aside button,
+.back,
+.helper,
+.crumb,
+.account,
+.top,
+.heading,
+.search,
+.foot,
+.foot span,
+.tools,
+.stats button,
+.portal dl > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.portal aside button {
+  width: 100%;
+  padding: 13px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 620;
+  margin-bottom: 4px;
+}
+.portal aside button:hover {
+  background: #203353;
+}
+.portal aside button.on {
+  color: white;
+  background: #2c5fed;
+}
+.portal em {
+  margin-left: auto;
+  background: #ffffff20;
+}
+.asideEnd {
+  margin: auto 10px 0;
+  border-top: 1px solid #ffffff20;
+  padding-top: 20px;
+  font-size: 13px;
+}
+.asideEnd span {
+  color: #9baed0;
+  font-size: 12px;
+  padding-left: 26px;
+}
+.workspace {
+  margin-left: var(--side);
+}
+.top {
+  height: 72px;
+  background: white;
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+  padding: 0 4%;
+}
+.crumb,
+.back {
+  font-size: 13px;
+  color: var(--muted);
+}
+.back {
+  margin-bottom: 20px;
+  color: var(--blue);
+}
+.crumb b {
+  color: #253753;
+}
+.crumb svg,
+.back svg {
+  width: 15px;
+}
+.account {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.account button {
+  padding: 8px;
+  color: #516381;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  background: #e6eeff;
+  color: #315ec5;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  font-weight: 800;
+}
+.portal small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.surface {
+  width: 92%;
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: 36px 0 50px;
+}
+.heading,
+.tools,
+.stats button,
+.portal dl > div,
+.foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.heading {
+  margin-bottom: 26px;
+}
+.portal p,
+.helper {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.heading p {
+  margin-top: 7px;
+}
+.search,
+.portal input:not(.search input),
+.portal textarea,
+.portal select {
+  background: white;
+  border: 1px solid #dce3ee;
+  padding: 10px 13px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 550;
+  color: #203354;
+}
+.search {
+  width: 230px;
+  color: #7689a8;
+}
+.search input {
+  width: 100%;
+  min-width: 0;
+  outline: none;
+  color: #203354;
+}
+.search:focus-within {
+  border-color: var(--blue);
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.tile,
+.panel,
+.stats button {
+  background: white;
+  border: 1px solid #dfe5ef;
+  border-radius: 15px;
+  box-shadow: 0 3px 6px #20356105;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  text-align: left;
+  transition:
+    box-shadow 0.2s,
+    border-color 0.2s,
+    transform 0.2s;
+}
+.tile:hover {
+  border-color: #9bbaff;
+  box-shadow: 0 8px 18px #3257a112;
+  transform: translateY(-2px);
+}
+.art {
+  height: 132px;
+  width: 100%;
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: #eaf1ff;
+  color: #346ae0;
+  overflow: hidden;
+}
+.art.PostgreSQL {
+  background: #e2f6f3;
+  color: #0a9086;
+}
+.art.Docker {
+  background: #eeeaff;
+  color: #7955d7;
+}
+.art.Git {
+  background: #fff0df;
+  color: #d97b32;
+}
+.art.Linux {
+  background: #ffebf1;
+  color: #c04c77;
+}
+.gridArt {
+  position: absolute;
+  inset: -100%;
+  background-image:
+    linear-gradient(currentColor 1px, transparent 1px),
+    linear-gradient(90deg, currentColor 1px, transparent 1px);
+  background-size: 35px 35px;
+  opacity: 0.115;
+  transform: scaleY(0.5) rotate(45deg);
+  mask-image: radial-gradient(closest-side, #000 20%, transparent 80%);
+}
+.stamp {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  background: #ffffffba;
+  padding: 8px;
+  border-radius: 10px;
+}
+.art .iso {
+  position: relative;
+  width: 140px;
+  height: 98px;
+  filter: drop-shadow(0 6px 3px #29448e10);
+}
+.tileBody {
+  width: 100%;
+  padding: 19px 21px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.tileBody p {
+  margin: 7px 0 17px;
+  font-size: 13px;
+}
+.foot {
+  border-top: 1px solid #eef1f7;
+  padding-top: 14px;
+  margin-top: auto;
+}
+.foot span:last-child {
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 740;
+  gap: 6px;
+}
+.foot svg {
+  width: 15px;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 720;
+  letter-spacing: 0.1px;
+  background: #f0f3f8;
+  color: #52637d;
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.good,
+.COMPLETED,
+.receipt {
+  background: #e3f7f0;
+  color: #08765b;
+}
+.PENDING_APPROVAL {
+  background: #fff0d6;
+  color: #994e12;
+}
+.FAILED,
+.REJECTED {
+  background: #ffebef;
+  color: #c1315a;
+}
+.QUEUED,
+.RUNNING {
+  background: #eaf0ff;
+  color: #305bc9;
+}
+.helper {
+  font-size: 13px;
+  margin-top: 25px;
+}
+.portal svg {
+  flex-shrink: 0;
+}
+.panel {
+  padding: 25px;
+  overflow-wrap: anywhere;
+}
+.auth,
+.formStack,
+.portal label:not(.search),
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.portal label:not(.search) {
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 720;
+}
+.auth {
+  margin: 6vh auto;
+  width: min(440px, 100%);
+  padding: 32px;
+}
+.auth h1 {
+  font-size: 26px;
+}
+.portal textarea {
+  min-height: 85px;
+  resize: vertical;
+}
+.orderGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.portal dl > div {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.portal dt {
+  color: var(--muted);
+}
+.portal dd {
+  font-weight: 700;
+  white-space: pre-wrap;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.stats button {
+  padding: 16px 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.stats b {
+  font-size: 21px;
+  color: #17233c;
+}
+.stats .active {
+  border-color: #729aff;
+  color: var(--blue);
+}
+.empty {
+  align-items: center;
+  color: var(--muted);
+  padding: 52px 0;
+}
+.empty svg {
+  width: 30px;
+  height: 30px;
+}
+.tools {
+  padding: 16px 20px;
+}
+.portal th,
+.portal td {
+  text-align: left;
+}
+.portal tr:has(td) {
+  cursor: pointer;
+}
+.event {
+  padding: 0 0 6px 20px;
+  border-left: 2px solid #dbe5f6;
+  position: relative;
+}
+.event:before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 5px;
+  width: 10px;
+  height: 10px;
+  background: var(--blue);
+  border-radius: 50%;
+}
+.event p {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.receipt {
+  padding: 15px;
+  border-radius: 10px;
+}
+.receipt code {
+  display: block;
+  word-break: break-all;
+  margin: 14px 0;
+  font-size: 13px;
+}
+@media (max-width: 1120px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  .portal {
+    --side: 0px;
+  }
+  .portal aside {
+    display: flex;
+    width: 100%;
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    overflow: auto;
+    padding: 6px;
+    gap: 6px;
+  }
+  .portal aside section {
+    display: flex;
+    gap: 4px;
+    margin: 0;
+  }
+  .portal aside small,
+  .asideEnd {
+    display: none;
+  }
+  .portal aside button {
+    width: auto;
+    white-space: nowrap;
+    margin: 0;
+    padding: 10px;
+  }
+  .portal .brand {
+    height: 48px;
+    font-size: 17px;
+  }
+  .orderGrid {
+    grid-template-columns: 1fr;
+  }
+  .surface {
+    padding-top: 22px;
+  }
+}
+@media (max-width: 620px) {
+  .tiles {
+    grid-template-columns: 1fr;
+  }
+  .crumb {
+    display: none;
+  }
+  .top {
+    justify-content: flex-end;
+    height: 54px;
+  }
+  .search {
+    width: 100%;
+  }
+  .stats button {
+    padding: 10px;
+  }
+  .panel {
+    padding: 20px;
+  }
+  .art {
+    height: 105px;
+  }
+}

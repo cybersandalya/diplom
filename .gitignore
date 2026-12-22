@@ -6,6 +6,8 @@
 *.key
 .venv/
 .tools/
+.infraflow/
+*.sqlite*
 .ruff_cache/
 __pycache__/
 *.py[cod]

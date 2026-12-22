@@ -1,7 +1,7 @@
 name: diplom
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:${POSTGRES_TAG:-16-alpine}
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-it_services}
       POSTGRES_USER: ${POSTGRES_USER:-platform_owner}
