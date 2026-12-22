@@ -24,6 +24,8 @@ import {
   Server,
   ArrowRight,
   ShieldCheck,
+  Play,
+  Cpu,
 } from "lucide-react";
 import { initial, type Scenario, type Service } from "./model";
 
@@ -44,12 +46,26 @@ type Profile = {
 };
 type PortalData = {
   account: Account | null;
+  dispatch: {
+    batch: string;
+    ids: number[];
+    policy: string;
+    ram: number;
+  } | null;
   services: Profile[];
   priorities: Record<string, number>;
   database: string;
 };
 type Entry = {
   id: number;
+  assignment?: {
+    batch: string;
+    slot: number;
+    policy: string;
+    ram_limit: number;
+    position: number;
+    started: string;
+  };
   owner: number;
   email: string;
   profile: Profile & { priority: number };
@@ -234,6 +250,146 @@ function Artwork({ code }: { code: Service }) {
   );
 }
 
+function DispatchPanel({
+  active,
+  own,
+  busy,
+  start,
+  open,
+}: {
+  active: PortalData["dispatch"];
+  own: Entry[];
+  busy: boolean;
+  start: (ids: number[], policy: string, ram: number) => void;
+  open: (id: number) => void;
+}) {
+  const [policy, setPolicy] = useState("FIFO");
+  const [ram, setRam] = useState(12);
+  const pending = own.filter((o) => o.mode === "mock" && o.status === "QUEUED");
+  const last = own
+    .filter((o) => o.assignment)
+    .sort((a, b) =>
+      b.assignment!.started.localeCompare(a.assignment!.started),
+    )[0]?.assignment;
+  const batch = active?.batch ?? last?.batch;
+  const picks = own
+    .filter((o) => o.assignment && o.assignment.batch === batch)
+    .sort((a, b) => a.assignment!.position - b.assignment!.position);
+  if (!active && !pending.length && !last) return null;
+  const running = picks.filter((o) => o.status === "RUNNING");
+  const usage = (key: "ram" | "cpu") =>
+    running.reduce((n, o) => n + o.profile[key], 0);
+  const limit = active?.ram ?? ram;
+  return (
+    <section className="panel dispatch">
+      <div className="dispatchHead">
+        <div>
+          <h2>
+            <Cpu size={19} /> Фоновая очередь{" "}
+            <span className="tag">Mock ×10</span>
+          </h2>
+          <small>
+            {active
+              ? active.policy +
+                " · В работе " +
+                running.length +
+                " из 2 · " +
+                usage("cpu") +
+                "/8 vCPU · " +
+                usage("ram") +
+                "/" +
+                limit +
+                " ГиБ"
+              : pending.length
+                ? "Все ваши заявки Mock в очереди · 2 исполнителя · 8 vCPU"
+                : "Последний запуск · " +
+                  last?.policy +
+                  " · " +
+                  last?.ram_limit +
+                  " ГиБ"}
+          </small>
+        </div>
+        {!active && pending.length > 0 && (
+          <div className="dispatchControls">
+            <select
+              aria-label="Алгоритм исполнения"
+              value={policy}
+              onChange={(e) => setPolicy(e.target.value)}
+            >
+              {["FIFO", "SJF", "Priority", "Weighted", "Combined"].map((p) => (
+                <option key={p}>{p}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Общий лимит памяти"
+              value={ram}
+              onChange={(e) => setRam(Number(e.target.value))}
+            >
+              <option value={12}>12 ГиБ</option>
+              <option value={6}>6 ГиБ</option>
+            </select>
+            <button
+              className="btn blue"
+              disabled={busy || pending.length > 50}
+              onClick={() =>
+                start(
+                  pending.map((o) => o.id),
+                  policy,
+                  ram,
+                )
+              }
+            >
+              <Play size={15} />
+              Запустить Mock ({pending.length})
+            </button>
+          </div>
+        )}
+      </div>
+      {!active && pending.length > 50 && (
+        <small>Один запуск рассчитан максимум на 50 заявок Mock.</small>
+      )}
+      {active && (
+        <div className="slots">
+          {[1, 2].map((n) => {
+            const job = running.find((o) => o.assignment?.slot === n);
+            return (
+              <div key={n} className={job ? "working" : ""}>
+                <b>W{n}</b>
+                {job ? (
+                  <button onClick={() => open(job.id)}>
+                    {number(job.id)} · {job.params.name}
+                    <small>
+                      {job.profile.cpu} vCPU · {job.profile.ram} ГиБ ·{" "}
+                      {job.profile.estimate / 10} с
+                    </small>
+                  </button>
+                ) : (
+                  <span>Свободен</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {picks.length > 0 && (
+        <div className="picks">
+          <span>Порядок запуска</span>
+          {picks.map((o) => (
+            <button
+              key={o.id}
+              className={"tag " + o.status}
+              onClick={() => open(o.id)}
+              title={o.params.name + " · " + names[o.status]}
+            >
+              {o.assignment!.position}. {number(o.id)} · W{o.assignment!.slot}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function Portal({
   compare,
 }: {
@@ -295,6 +451,34 @@ export default function Portal({
   useEffect(() => {
     safe(refresh);
   }, []);
+  const active = info?.dispatch ?? null;
+  useEffect(() => {
+    if (!active || busy) return;
+    let disposed = false;
+    let timer: number;
+    async function poll() {
+      try {
+        const data: PortalData = await api("portal");
+        const rows = data.account ? await api("orders") : [];
+        if (!disposed) {
+          setInfo(data);
+          setOrders(rows);
+          warn("");
+          if (data.dispatch) timer = window.setTimeout(poll, 650);
+        }
+      } catch {
+        if (!disposed) {
+          warn("Не удалось обновить очередь. Повторяем подключение…");
+          timer = window.setTimeout(poll, 2000);
+        }
+      }
+    }
+    timer = window.setTimeout(poll, 500);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [active?.batch, busy]);
   function openOrder(rid: number, from: number) {
     show(rid);
     back(from);
@@ -640,6 +824,20 @@ export default function Portal({
                       )}
                     </div>
                   )}
+                  {page === 1 && (
+                    <DispatchPanel
+                      active={active}
+                      own={own}
+                      busy={busy}
+                      open={(rid) => openOrder(rid, 1)}
+                      start={(ids, policy, ram) =>
+                        safe(async () => {
+                          await api("dispatch", { ids, policy, ram });
+                          await refresh();
+                        })
+                      }
+                    />
+                  )}
                   <div className="card">
                     <div className="tools">
                       <label className="search">
@@ -908,17 +1106,18 @@ export default function Portal({
                   {entry.owner === user?.id &&
                     ["QUEUED", "PENDING_APPROVAL"].includes(entry.status) && (
                       <div className="flex flex-wrap gap-3">
-                        {entry.status === "QUEUED" && (
-                          <button
-                            className="btn blue"
-                            disabled={busy}
-                            onClick={() => act("execute")}
-                          >
-                            {local(entry.profile)
-                              ? "Создать репозиторий"
-                              : "Выполнить в Mock"}
-                          </button>
-                        )}
+                        {entry.status === "QUEUED" &&
+                          !active?.ids.includes(entry.id) && (
+                            <button
+                              className="btn blue"
+                              disabled={busy}
+                              onClick={() => act("execute")}
+                            >
+                              {local(entry.profile)
+                                ? "Создать репозиторий"
+                                : "Выполнить в Mock"}
+                            </button>
+                          )}
                         <button
                           className="btn"
                           disabled={busy}

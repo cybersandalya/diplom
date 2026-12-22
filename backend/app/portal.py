@@ -1,11 +1,11 @@
 import logging
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from time import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from argon2 import PasswordHasher
@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from .automation.local_git import provision
 from .catalog.services import PRIORITY, Order, catalog, profile
 from .database import data_dir, database, migrate
+from .dispatch.runtime import Batch, Dispatcher
 
 router = APIRouter(prefix="/api")
 hasher = PasswordHasher()
@@ -42,11 +43,17 @@ async def lifespan(app):
         if engine.dialect.name == "sqlite":
             migrate(engine)
         meta = MetaData()
-        meta.reflect(engine, only=["users", "sessions", "requests", "events"])
+        meta.reflect(
+            engine, only=["users", "sessions", "requests", "events", "assignments"]
+        )
         app.state.engine = engine
         app.state.tables = meta.tables
         app.state.local_git = os.getenv("INFRAFLOW_LOCAL_GIT") == "1"
-        yield
+        app.state.dispatcher = Dispatcher(app.state, transition, utc)
+        try:
+            yield
+        finally:
+            app.state.dispatcher.close()
     finally:
         engine.dispose()
 
@@ -110,29 +117,38 @@ CurrentUser = Annotated[RowMapping, Depends(current)]
 @router.get("/portal")
 def portal(request: Request, response: Response, user: SessionUser):
     state = request.app.state
+    active = state.dispatcher.active
     response.headers["Cache-Control"] = "no-store"
     return {
         "account": public(user) if user else None,
+        "dispatch": active if active and user and active["owner"] == user.id else None,
         "services": catalog(state.local_git),
         "priorities": PRIORITY,
         "database": state.engine.dialect.name,
     }
 
 
+@router.post("/auth/logout", dependencies=write)
+def logout(request: Request, response: Response):
+    state = request.app.state
+    sessions = state.tables["sessions"]
+    previous = digest(request.cookies.get("infraflow", ""))
+    with state.engine.begin() as conn:
+        conn.execute(delete(sessions).where(sessions.c.token_hash == previous))
+    response.delete_cookie("infraflow")
+    return {"ok": True}
+
+
 @router.post("/auth/{action}", dependencies=write)
 def auth(
-    action: str, request: Request, response: Response, body: Credentials | None = None
+    action: Literal["login", "register"],
+    request: Request,
+    response: Response,
+    body: Credentials,
 ):
     state = request.app.state
     users, sessions = state.tables["users"], state.tables["sessions"]
     previous = digest(request.cookies.get("infraflow", ""))
-    if action == "logout":
-        with state.engine.begin() as conn:
-            conn.execute(delete(sessions).where(sessions.c.token_hash == previous))
-        response.delete_cookie("infraflow")
-        return {"ok": True}
-    if not body or action not in ("login", "register"):
-        raise HTTPException(422, "Проверьте параметры входа")
     email = str(body.email).lower()
     password = body.password.get_secret_value()
     with state.engine.begin() as conn:
@@ -178,6 +194,11 @@ def auth(
     return public(user)
 
 
+@router.post("/dispatch", dependencies=write, status_code=202)
+def dispatch(request: Request, body: Batch, user: CurrentUser):
+    return request.app.state.dispatcher.start(user, body)
+
+
 @router.get("/orders")
 def orders(request: Request, response: Response, user: CurrentUser):
     state = request.app.state
@@ -196,15 +217,20 @@ def orders(request: Request, response: Response, user: CurrentUser):
     if user.role == "admin":
         visible = True
     with state.engine.connect() as conn:
+        assignments = t["assignments"]
         rows = conn.execute(
-            select(orders, users.c.email)
-            .join(users)
+            select(orders, users.c.email, assignments)
+            .select_from(orders.join(users).outerjoin(assignments))
             .where(visible)
             .order_by(orders.c.id.desc())
         ).mappings()
         indexed = {}
         for row in rows:
-            item = dict(row)
+            item = {column.name: row[column] for column in orders.c}
+            item["email"] = row.email
+            if row.batch:
+                item["assignment"] = {c.name: row[c] for c in assignments.c}
+                item["assignment"]["started"] = timestamp(row.started)
             item.pop("key")
             if row.owner != user.id and item["result"]:
                 item["result"] = {"message": item["result"]["message"]}
@@ -318,7 +344,11 @@ async def act(
 def perform(state, user, rid, action, note):
     t = state.tables
     table = t["requests"]
-    with state.engine.begin() as conn:
+    dispatcher = state.dispatcher
+    with (
+        dispatcher.guard if action == "execute" else nullcontext(),
+        state.engine.begin() as conn,
+    ):
         row = conn.execute(select(table).where(table.c.id == rid)).mappings().first()
         reviewer = user.role in ("approver", "admin")
         if not row or (row.owner != user.id and not reviewer):
@@ -349,6 +379,8 @@ def perform(state, user, rid, action, note):
             return {"status": "CANCELLED"}
         if action != "execute":
             raise HTTPException(404, "Неизвестное действие")
+        if dispatcher.active and rid in dispatcher.active["ids"]:
+            raise HTTPException(409, "Эта заявка уже передана планировщику")
         if row.mode == "local_git" and not state.local_git:
             raise HTTPException(409, "Локальный Git отключён")
         transition(conn, t, rid, user, "QUEUED", "RUNNING", "Ручной запуск из портала")

@@ -1,3 +1,65 @@
+.dispatch {
+  margin-bottom: 20px;
+}
+.dispatchHead,
+.dispatchControls,
+.dispatch h2,
+.picks,
+.slots > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dispatchHead {
+  justify-content: space-between;
+}
+.dispatch h2 svg {
+  color: var(--blue);
+}
+.dispatchControls select {
+  width: auto;
+  min-width: 95px;
+  font-size: 13px;
+}
+.slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+  margin-top: 17px;
+}
+.slots > div {
+  background: #f6f8fc;
+  border-radius: 11px;
+  color: #61708c;
+  min-height: 76px;
+  padding: 12px 15px;
+  font-size: 14px;
+}
+.slots b {
+  padding: 8px;
+  background: white;
+  border-radius: 8px;
+}
+.slots .working {
+  background: #eaf1ff;
+  color: #264ebf;
+}
+.slots button {
+  text-align: left;
+  font-weight: 700;
+}
+.slots small {
+  font-weight: 500;
+}
+.picks {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.picks button:hover {
+  text-decoration: underline;
+}
 .portal {
   --side: 222px;
   min-height: 100vh;

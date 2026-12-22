@@ -1,12 +1,15 @@
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from backend.app.dispatch import runtime
 from backend.app.main import app
 from backend.app.portal import hasher
 
@@ -54,6 +57,102 @@ def create(client, body=order, key=None):
 
 def action(client, rid, name, note=""):
     return client.post(f"/api/orders/{rid}/{name}", json={"note": note})
+
+
+def dispatch(client, ids, policy="FIFO", ram=12):
+    return client.post("/api/dispatch", json={"ids": ids, "policy": policy, "ram": ram})
+
+
+def await_batch(client):
+    deadline = monotonic() + 5
+    while client.get("/api/portal").json()["dispatch"]:
+        assert monotonic() < deadline, "Диспетчер не завершил очередь"
+        sleep(0.02)
+    return sorted(client.get("/api/orders").json(), key=lambda row: row["id"])
+
+
+@pytest.mark.parametrize(
+    ("policy", "first"),
+    [("FIFO", 0), ("SJF", 1), ("Priority", 1), ("Weighted", 1), ("Combined", 1)],
+)
+def test_dispatch_policies(client, monkeypatch, policy, first):
+    monkeypatch.setattr(runtime, "SPEED", 500)
+    register(client)
+    vm = create(client, {**order, "environment": "DEV"}).json()["id"]
+    git = create(
+        client, {**order, "environment": "BUILD", "service": "Git", "option": "main"}
+    ).json()["id"]
+    response = dispatch(client, [git, vm], policy)
+    assert response.status_code == 202
+    rows = await_batch(client)
+    assert rows[first]["assignment"]["position"] == 1
+    for row in rows:
+        assert row["status"] == "COMPLETED"
+        assert row["assignment"]["batch"] == response.json()["batch"]
+        assert row["assignment"]["policy"] == policy
+        assert [e["status"] for e in row["history"]] == [
+            "CREATED",
+            "QUEUED",
+            "RUNNING",
+            "COMPLETED",
+        ]
+    assert dispatch(client, [vm]).status_code == 409
+
+
+@pytest.mark.parametrize(("ram", "count"), [(6, 1), (12, 2)])
+def test_pool_and_cancel(client, monkeypatch, ram, count):
+    monkeypatch.setattr(runtime, "SPEED", 500)
+    register(client)
+    ids = [
+        create(client, {**order, "environment": "TEST"}).json()["id"] for _ in range(3)
+    ]
+    dispatcher = app.state.dispatcher
+    ready = Event()
+    release = Event()
+    execute = dispatcher.execute
+
+    def blocked(job, user):
+        if job.id == ids[count - 1]:
+            ready.set()
+        assert release.wait(5)
+        execute(job, user)
+
+    monkeypatch.setattr(dispatcher, "execute", blocked)
+    try:
+        assert dispatch(client, ids, ram=ram).status_code == 202
+        assert ready.wait(3)
+        assert dispatch(client, ids, ram=ram).status_code == 409
+        assert action(client, ids[-1], "execute").status_code == 409
+        assert action(client, ids[-1], "cancel").status_code == 200
+        running = [
+            r for r in client.get("/api/orders").json() if r["status"] == "RUNNING"
+        ]
+        assert {r["assignment"]["slot"] for r in running} == set(range(1, count + 1))
+        assert sum(r["profile"]["ram"] for r in running) == ram
+    finally:
+        release.set()
+    rows = await_batch(client)
+    assert [r["status"] for r in rows] == ["COMPLETED", "COMPLETED", "CANCELLED"]
+    if ram == 6:
+        assert rows[0]["history"][-1]["at"] <= rows[1]["history"][-2]["at"]
+    assert "assignment" not in rows[-1]
+
+
+def test_dispatch_permissions(client):
+    assert dispatch(client, [1]).status_code == 401
+    register(client)
+    vm = create(client, {**order, "environment": "TEST"}).json()["id"]
+    pending = create(client).json()["id"]
+    app.state.local_git = True
+    git = create(
+        client, {**order, "environment": "DEV", "service": "Git", "option": "main"}
+    ).json()["id"]
+    for ids in ([vm, vm], [vm, pending], [git]):
+        assert dispatch(client, ids).status_code == 409
+    assert dispatch(client, [vm], ram=1).status_code == 422
+    assert dispatch(client, [vm], policy="other").status_code == 422
+    register(client)
+    assert dispatch(client, [vm]).status_code == 409
 
 
 def test_demo_queue(client):
@@ -106,7 +205,8 @@ def test_account_and_permissions(client):
     assert create(client, {**order, "priority": 5}).status_code == 422
     assert action(client, rid, "execute").status_code == 409
     assert action(client, rid, "approve").status_code == 403
-    client.post("/api/auth/logout")
+    assert client.post("/api/auth/logout", json={}).status_code == 200
+    assert client.get("/api/portal").json()["account"] is None
     assert client.get("/api/orders").status_code == 401
     register(client)
     assert client.get("/api/orders").json() == []

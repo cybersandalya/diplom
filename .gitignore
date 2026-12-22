@@ -18,6 +18,7 @@ htmlcov/
 node_modules/
 dist/
 build/
+/InfraFlow.spec
 *.log
 .idea/
 .vscode/

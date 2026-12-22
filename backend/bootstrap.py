@@ -70,7 +70,7 @@ def prepare():
 def grant_app(conn):
     for grant in [
         "USAGE ON SCHEMA public",
-        "SELECT, INSERT ON users, events",
+        "SELECT, INSERT ON users, events, assignments",
         "SELECT, INSERT, UPDATE ON requests",
         "SELECT, INSERT, DELETE ON sessions",
         "USAGE ON ALL SEQUENCES IN SCHEMA public",
