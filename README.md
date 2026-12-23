@@ -6,22 +6,25 @@
 
 ## Запуск из GitHub на Windows
 
-Для того же стенда на ноутбуке нужны Git, Python 3.12 с командой `py`, Node.js 24 с npm и Docker Desktop с Linux-контейнерами. Запустите Docker Desktop. При первой установке выполните в PowerShell
+Нужны Git, Python 3.12, Node.js 24 с npm и запущенный Docker Desktop с Linux-контейнерами. В Git Bash или PowerShell выполните
 
-```powershell
+```sh
 git clone https://github.com/cybersandalya/diplom.git
-Set-Location diplom
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm.cmd --prefix frontend ci
-npm.cmd --prefix frontend run build
-.\.venv\Scripts\python.exe -m backend.bootstrap
-.\demo-git.cmd
+cd diplom
+./start.cmd --git
 ```
 
-Откройте [портал](http://127.0.0.1:8001). Проверьте надпись **PostgreSQL** слева и метку **Локальный Git** на карточке репозитория. При первом запуске `backend.bootstrap` создаёт базу и применяет миграции. Сразу после клонирования без этого шага портал выберет SQLite. Учётные записи и заявки хранятся локально. На новом ПК зарегистрируйтесь заново. Для показа согласования создайте второго пользователя через `reviewer.cmd`.
+**Если проект уже скачан**, в папке проекта выполните `git pull --ff-only`, затем `./start.cmd --git`. Для следующих запусков достаточно последней команды.
 
-**Повторный запуск** — откройте Docker Desktop и запустите `demo-git.cmd` в папке проекта. Для проверки установки выполните `.\.venv\Scripts\python.exe -m pytest -q`. [Сценарий показа и формулы](docs/demo.md).
+Откройте **[портал](http://127.0.0.1:8001)**. На новом ПК зарегистрируйтесь заново. Для показа согласования создайте второго пользователя через `reviewer.cmd`. [Сценарий показа](docs/demo.md).
+
+| Команда | Результат |
+| --- | --- |
+| `./start.cmd` или двойной щелчок | Сборка, PostgreSQL и портал. Все заказы в Mock. |
+| `./start.cmd --git` | Тот же стенд с ручным созданием локальных Git-репозиториев. |
+| `./start.cmd --build-only` | Только установка зависимостей и сборка. Docker и запуск сервера не нужны. |
+
+Первый запуск требует интернета. Скрипт создаёт `.venv`, устанавливает зависимости, собирает фронтенд и при запуске сервера вызывает `backend.bootstrap` для PostgreSQL и миграций. Повторный запуск пропускает неизменившиеся этапы сборки. Если Docker недоступен, скрипт останавливается с подсказкой. Для проверки установки выполните `./.venv/Scripts/python.exe -m pytest -q`.
 
 ## Другие варианты запуска
 
