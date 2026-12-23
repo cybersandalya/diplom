@@ -1084,6 +1084,9 @@ export default function Portal({
                       <b>{entry.result.message}</b>
                       {entry.result.path && (
                         <>
+                          {entry.result.path.startsWith("./") && (
+                            <small>Путь относительно папки проекта на компьютере с Docker.</small>
+                          )}
                           <code>{entry.result.path}</code>
                           <button
                             className="btn small"

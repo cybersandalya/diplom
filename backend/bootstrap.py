@@ -39,6 +39,8 @@ def prepare():
         [
             "docker",
             "compose",
+            "-f",
+            "compose.infra.yaml",
             "-p",
             "infraflow-portal",
             "up",
@@ -51,6 +53,13 @@ def prepare():
         cwd=ROOT,
     )
     engine = database(owner=True)
+    initialize(engine, credentials["platform_app"])
+    with database().connect() as conn:
+        print("InfraFlow PostgreSQL", conn.scalar(text("select current_user")))
+
+
+def initialize(engine, app_password):
+    """Миграции и права для локального запуска и контейнера Compose."""
     migrate(engine)
     with engine.begin() as conn:
         if not conn.scalar(text("select 1 from pg_roles where rolname='platform_app'")):
@@ -59,12 +68,10 @@ def prepare():
 
             conn.connection.driver_connection.execute(
                 sql.SQL("CREATE ROLE platform_app LOGIN PASSWORD {}").format(
-                    sql.Literal(credentials["platform_app"])
+                    sql.Literal(app_password)
                 )
             )
         grant_app(conn)
-    with database().connect() as conn:
-        print("InfraFlow PostgreSQL", conn.scalar(text("select current_user")))
 
 
 def grant_app(conn):

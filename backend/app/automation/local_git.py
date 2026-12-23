@@ -36,5 +36,9 @@ def provision(root: Path, request_id: int, key: UUID, branch: str):
         raise ValueError("Ошибка проверки репозитория")
     return {
         "message": "Локальный Git-репозиторий создан и проверен",
-        "path": target.as_uri(),
+        "path": (
+            f"./.infraflow/repositories/{target.name}"
+            if os.getenv("INFRAFLOW_GIT_BIND") == "1"
+            else target.as_uri()
+        ),
     }

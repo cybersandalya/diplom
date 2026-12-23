@@ -63,7 +63,7 @@ def build():
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="start.cmd")
+    parser = argparse.ArgumentParser(prog="start-native.cmd")
     parser.add_argument(
         "--build-only", action="store_true", help="Только собрать проект"
     )
@@ -77,7 +77,7 @@ def main():
     if args.build_only:
         return
     if args.git and not shutil.which("git"):
-        raise SystemExit("Установите Git или запустите start.cmd без --git.")
+        raise SystemExit("Установите Git или запустите start-native.cmd без --git.")
     if os.getenv("INFRAFLOW_DATABASE_URL"):
         raise SystemExit(
             "Для внешней БД используйте demo.cmd после применения миграций."

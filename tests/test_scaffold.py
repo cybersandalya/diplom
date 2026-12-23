@@ -1,8 +1,7 @@
-from pathlib import Path
 import re
+from pathlib import Path
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,10 +30,26 @@ def test_local_defaults():
 
 
 def test_compose_dependencies():
-    config = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((ROOT / "compose.infra.yaml").read_text(encoding="utf-8"))
     services = config["services"]
     for name in ("redis", "postgres"):
         assert services[name]["healthcheck"]["test"]
         assert all(port.startswith("127.0.0.1:") for port in services[name]["ports"])
     password = services["postgres"]["environment"]["POSTGRES_PASSWORD"]
     assert password.startswith("${POSTGRES_PASSWORD:?")
+
+
+def test_docker_portal_defaults():
+    services = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))[
+        "services"
+    ]
+    db, migrate, web = (services[name] for name in ("postgres", "migrate", "web"))
+    assert not db.get("ports")
+    assert web["ports"] == ["127.0.0.1:${INFRAFLOW_PORT:-8001}:8001"]
+    assert web["environment"]["INFRAFLOW_LOCAL_GIT"] == "${INFRAFLOW_LOCAL_GIT:-0}"
+    assert "owner:/run/owner:ro" in migrate["volumes"]
+    assert "app_key:/run/app:ro" in web["volumes"]
+    assert all("owner:" not in v and "docker.sock" not in v for v in web["volumes"])
+    assert migrate["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert web["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+    assert web["image"] == migrate["image"]

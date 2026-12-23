@@ -11,7 +11,7 @@ from .app.portal import Credentials, hasher
 
 
 def main():
-    engine = database(owner=True)
+    engine = database()
     if engine.dialect.name == "sqlite":
         migrate(engine)
     try:

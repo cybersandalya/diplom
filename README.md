@@ -4,9 +4,9 @@
 
 **Рабочий прототип для локального стенда.** Портал принимает заявки на пять услуг, сохраняет их и показывает историю. Отдельная учётная запись согласует запросы на STAGE и PROD. Лаборатория сравнивает FIFO, SJF, Priority, Weighted и Combined в SimPy на копии очереди. В портале те же алгоритмы распределяют заявки Mock между двумя фоновыми исполнителями.
 
-## Запуск из GitHub на Windows
+## Запуск через Docker
 
-Нужны Git, Python 3.12, Node.js 24 с npm и запущенный Docker Desktop с Linux-контейнерами. В Git Bash или PowerShell выполните
+На Windows достаточно **Git и Docker Desktop** с Linux-контейнерами. Запустите Docker Desktop, затем в Git Bash или PowerShell выполните
 
 ```sh
 git clone https://github.com/cybersandalya/diplom.git
@@ -14,19 +14,28 @@ cd diplom
 ./start.cmd --git
 ```
 
-**Если проект уже скачан**, в папке проекта выполните `git pull --ff-only`, затем `./start.cmd --git`. Для следующих запусков достаточно последней команды.
+**Уже скачали проект?** В папке проекта выполните `git pull --ff-only` и `./start.cmd --git`. Если предыдущий сервер ещё занимает порт 8001, остановите его или задайте другой порт. При первом запуске нужен интернет. Файл .env создавать не требуется.
 
-Откройте **[портал](http://127.0.0.1:8001)**. На новом ПК зарегистрируйтесь заново. Для показа согласования создайте второго пользователя через `reviewer.cmd`. [Сценарий показа](docs/demo.md).
+Откройте **[портал](http://127.0.0.1:8001)**. Для согласования создайте отдельный аккаунт через `reviewer.cmd` или `docker compose exec web python -m backend.reviewer`. [Сценарий показа](docs/demo.md).
 
 | Команда | Результат |
 | --- | --- |
-| `./start.cmd` или двойной щелчок | Сборка, PostgreSQL и портал. Все заказы в Mock. |
-| `./start.cmd --git` | Тот же стенд с ручным созданием локальных Git-репозиториев. |
-| `./start.cmd --build-only` | Только установка зависимостей и сборка. Docker и запуск сервера не нужны. |
+| `./start.cmd --git` | Стенд для показа с ручным созданием локальных Git-репозиториев |
+| `./start.cmd` или двойной щелчок | Все заказы в Mock |
+| `./start.cmd --build-only` | Собрать образ без запуска |
+| `docker compose up --build -d --wait` | Запуск на любой ОС, по умолчанию в Mock |
+| `docker compose ps -a` | Проверка состояния. Ожидаются два healthy и migrate с кодом 0 |
+| `docker compose down` | Остановить и убрать контейнеры, сохранив данные |
 
-Первый запуск требует интернета. Скрипт создаёт `.venv`, устанавливает зависимости, собирает фронтенд и при запуске сервера вызывает `backend.bootstrap` для PostgreSQL и миграций. Повторный запуск пропускает неизменившиеся этапы сборки. Если Docker недоступен, скрипт останавливается с подсказкой. Для проверки установки выполните `./.venv/Scripts/python.exe -m pytest -q`.
+Docker собирает React через Node.js, устанавливает Python, Git и зависимости API. FastAPI раздаёт интерфейс и запускает диспетчер. PostgreSQL 17 доступна только внутри сети Compose. Сервис migrate применяет Alembic и выдаёт права роли приложения перед запуском web. Для диагностики выполните `docker compose logs --tail 50 web migrate postgres`.
 
-## Другие варианты запуска
+У Docker-стенда своя база. Аккаунты и заявки прежнего стенда автоматически не переносятся. Данные и пароли ролей остаются в томах Compose. **Не добавляйте `-v` к `docker compose down`, если хотите сохранить базу.** Заказанные репозитории хранятся в `.infraflow/repositories` внутри каталога проекта. Скопированный путь используется из корня проекта.
+
+На другом порту в Git Bash можно запустить `INFRAFLOW_PORT=8014 ./start.cmd --git`. В Linux и macOS для включения Git выполните `INFRAFLOW_LOCAL_GIT=1 docker compose up --build -d --wait`. При использовании обычного Linux Docker для Git каталог `.infraflow/repositories` должен быть доступен на запись пользователю контейнера с UID 10001.
+
+## Запуск для разработки без контейнера приложения
+
+Если Python 3.12 и Node.js 24 с npm уже установлены, прежний сценарий доступен через `./start-native.cmd --git`. Этот вариант запускает API на хосте и PostgreSQL в отдельном проекте Docker. Для согласующего используйте `./reviewer.cmd --native`. Выполнить только сборку без Docker можно через `./start-native.cmd --build-only`.
 
 | Запуск | Что произойдёт |
 | --- | --- |
@@ -64,7 +73,7 @@ python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8001
 
 Ответ 202 подтверждает принятие списка. GET /api/portal возвращает активный запуск владельцу, GET /api/orders — назначения и статусы. Закрытие вкладки не останавливает работу. Пока поддерживается один процесс API и один активный запуск на стенд. Не запускайте несколько экземпляров на одной БД.
 
-## Хранение заявок и роли
+## Хранение заявок и роли при запуске API на хосте
 
 На чистой установке без настроек используется SQLite. Для подключения PostgreSQL 17 запустите Docker с Linux-контейнерами и Compose v2, затем из корня проекта выполните в активном окружении Python
 
@@ -73,7 +82,7 @@ python -m backend.bootstrap
 python -m backend.reviewer
 ```
 
-Первая команда создаёт отдельный проект Compose `infraflow-portal`, том PostgreSQL, роли и применяет Alembic. Порт 55432 слушает на 127.0.0.1. Повторный запуск сохраняет данные. Вторая команда нужна только для согласования. Она запрашивает новый адрес и пароль скрытым вводом. На Windows есть `reviewer.cmd`. Регистрация в браузере всегда создаёт обычного пользователя.
+Первая команда создаёт отдельный проект Compose `infraflow-portal`, том PostgreSQL, роли и применяет Alembic. Порт 55432 слушает на 127.0.0.1. Повторный запуск сохраняет данные. Вторая команда нужна только для согласования. Она запрашивает новый адрес и пароль скрытым вводом. На Windows есть `reviewer.cmd --native`. Регистрация в браузере всегда создаёт обычного пользователя.
 
 Каталог по умолчанию — `~/.infraflow`. Файл `postgres.json` содержит локальные пароли, храните его приватно и отдельно от исходников. При наличии этого файла портал ожидает PostgreSQL. Перенос из SQLite автоматически не выполняется. Для отдельного каталога задайте `INFRAFLOW_HOME`. Явный `INFRAFLOW_DATABASE_URL` имеет приоритет, для внешней БД выполните `python -m alembic upgrade head` с правами миграций, затем запускайте приложение с ограниченной ролью. Локальный Git включается переменной `INFRAFLOW_LOCAL_GIT=1` до запуска API.
 
@@ -135,12 +144,12 @@ python -m pytest -q tests/test_scaffold.py
 Нужны Docker с Linux-контейнерами и Compose v2. Один раз скопируйте шаблон командой `Copy-Item .env.example .env` в PowerShell или `cp .env.example .env` в Linux. Задайте в .env уникальное непустое значение POSTGRES_PASSWORD. Не используйте пароль от внешней системы. При занятых портах измените POSTGRES_PORT или REDIS_PORT.
 
 ```sh
-docker compose config --quiet
-docker compose up -d --wait
-docker compose ps
-docker compose exec redis redis-cli ping
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1"'
-docker compose down
+docker compose -f compose.infra.yaml config --quiet
+docker compose -f compose.infra.yaml up -d --wait
+docker compose -f compose.infra.yaml ps
+docker compose -f compose.infra.yaml exec redis redis-cli ping
+docker compose -f compose.infra.yaml exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1"'
+docker compose -f compose.infra.yaml down
 ```
 
 Ожидаются два здоровых контейнера, PONG и строка со значением 1. Остановка сохраняет том PostgreSQL. Параметры инициализации действуют при первом создании базы. Смена пароля в файле не изменит уже созданную роль.

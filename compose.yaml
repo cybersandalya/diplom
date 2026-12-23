@@ -1,28 +1,67 @@
-name: diplom
+name: infraflow
+
 services:
   postgres:
-    image: postgres:${POSTGRES_TAG:-16-alpine}
+    image: postgres:17-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-it_services}
-      POSTGRES_USER: ${POSTGRES_USER:-platform_owner}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      POSTGRES_DB: it_services
+      POSTGRES_USER: platform_owner
+      POSTGRES_PASSWORD_FILE: /run/owner/platform_owner
+    # Пароль создаётся один раз внутри тома. Web не получает этот том.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        if [ ! -s "$$POSTGRES_PASSWORD_FILE" ]; then
+          od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]' > "$$POSTGRES_PASSWORD_FILE"
+        fi
+        chown postgres "$$POSTGRES_PASSWORD_FILE"
+        exec docker-entrypoint.sh postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - owner:/run/owner
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 5s
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "platform_owner", "-d", "it_services"]
+      interval: 3s
       timeout: 3s
-      retries: 12
-  redis:
-    image: redis:7-alpine
+      retries: 20
+
+  migrate:
+    image: infraflow-portal:local
+    pull_policy: never
+    user: "0:0"
+    command: ["python", "-m", "backend.container_init"]
+    environment:
+      INFRAFLOW_DB_SECRETS: /run/owner
+    volumes:
+      - owner:/run/owner:ro
+      - app_key:/run/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build: .
+    image: infraflow-portal:local
+    environment:
+      INFRAFLOW_DB_SECRETS: /run/app
+      INFRAFLOW_LOCAL_GIT: ${INFRAFLOW_LOCAL_GIT:-0}
+      INFRAFLOW_GIT_BIND: "1"
+    volumes:
+      - app_key:/run/app:ro
+      - ./.infraflow/repositories:/data/repositories
     ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${INFRAFLOW_PORT:-8001}:8001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/portal', timeout=3).close()"]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 12
+
 volumes:
   pgdata: {}
+  owner: {}
+  app_key: {}

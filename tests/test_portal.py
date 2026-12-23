@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from backend.app.database import database
 from backend.app.dispatch import runtime
 from backend.app.main import app
 from backend.app.portal import hasher
@@ -28,6 +29,8 @@ order = {
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("INFRAFLOW_HOME", str(tmp_path))
     monkeypatch.delenv("INFRAFLOW_DATABASE_URL", raising=False)
+    monkeypatch.delenv("INFRAFLOW_DB_SECRETS", raising=False)
+    monkeypatch.delenv("INFRAFLOW_GIT_BIND", raising=False)
     monkeypatch.delenv("INFRAFLOW_LOCAL_GIT", raising=False)
     # Отдельная временная БД создаётся только для явного интеграционного теста.
     if url := os.getenv("INFRAFLOW_TEST_URL"):
@@ -305,10 +308,26 @@ def test_approval_and_cancellation(client):
         reviewer.close()
 
 
+def test_container_role_uses_mounted_secret(tmp_path, monkeypatch):
+    monkeypatch.delenv("INFRAFLOW_DATABASE_URL", raising=False)
+    monkeypatch.setenv("INFRAFLOW_DB_SECRETS", str(tmp_path))
+    (tmp_path / "platform_app").write_text(secrets.token_hex(16), encoding="ascii")
+    engine = database()
+    assert engine.url.username == "platform_app"
+    assert engine.url.host == "postgres"
+    assert engine.url.database == "it_services"
+    with pytest.raises(FileNotFoundError):
+        database(owner=True)
+    engine.dispose()
+
+
 @pytest.mark.skipif(
     os.getenv("INFRAFLOW_TEST_GIT") != "1", reason="Требуется явный запуск теста Git"
 )
-def test_local_git(client, tmp_path):
+@pytest.mark.parametrize("bind", [False, True])
+def test_local_git(client, tmp_path, monkeypatch, bind):
+    if bind:
+        monkeypatch.setenv("INFRAFLOW_GIT_BIND", "1")
     register(client)
     app.state.local_git = True
     rid = create(
@@ -316,6 +335,10 @@ def test_local_git(client, tmp_path):
     ).json()["id"]
     assert action(client, rid, "execute").json()["status"] == "COMPLETED"
     path = next((tmp_path / "repositories").glob(f"request-{rid}-*.git"))
+    address = client.get("/api/orders").json()[0]["result"]["path"]
+    assert address == (
+        f"./.infraflow/repositories/{path.name}" if bind else path.as_uri()
+    )
     assert (path / "HEAD").read_text().strip() == "ref: refs/heads/main"
     assert action(client, rid, "execute").status_code == 409
     assert len(list(path.parent.iterdir())) == 1

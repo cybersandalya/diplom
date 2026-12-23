@@ -58,7 +58,7 @@ def test_failed_build_can_be_retried(tmp_path):
     "flags,git", [([], "0"), (["--git"], "1"), (["--build-only"], None)]
 )
 def test_start_modes(monkeypatch, flags, git):
-    monkeypatch.setattr(sys, "argv", ["start.cmd", *flags])
+    monkeypatch.setattr(sys, "argv", ["start-native.cmd", *flags])
     monkeypatch.delenv("INFRAFLOW_DATABASE_URL", raising=False)
     monkeypatch.setenv("INFRAFLOW_LOCAL_GIT", "0")
     calls = []

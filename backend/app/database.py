@@ -17,6 +17,17 @@ def data_dir():
 
 def database(owner=False):
     url = os.getenv("INFRAFLOW_DATABASE_URL")
+    secrets_dir = os.getenv("INFRAFLOW_DB_SECRETS")
+    if not url and secrets_dir:
+        role = "platform_owner" if owner else "platform_app"
+        password = (Path(secrets_dir) / role).read_text(encoding="ascii").strip()
+        url = URL.create(
+            "postgresql+psycopg",
+            username=role,
+            password=password,
+            host="postgres",
+            database="it_services",
+        )
     config = data_dir() / "postgres.json"
     if not url and config.is_file():
         credentials = json.loads(config.read_text())
