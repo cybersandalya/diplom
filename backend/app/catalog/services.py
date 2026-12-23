@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..automation.cloud import quote
+
 # Справочные профили для экспериментов. CPU и RAM относятся к операции.
 SERVICES = {
     "VM": ("Виртуальная машина", ["Ubuntu 24.04", "Debian 12"], 90, 4, 6, 180),
@@ -28,12 +30,15 @@ class Order(BaseModel):
     environment: Literal["DEV", "TEST", "BUILD", "STAGE", "PROD"]
     option: str
     reason: str = Field(default="", max_length=500)
+    deployment_target: Literal["on_prem", "cloud"] = "on_prem"
+    hours: int | None = Field(default=None, ge=1, le=744, strict=True)
 
 
 def catalog(local_git):
     return [
         {
             "code": code,
+            "version": 1,
             "title": title,
             "options": options,
             "estimate": estimate,
@@ -53,4 +58,10 @@ def profile(order, local_git):
     approval = order.environment in ("PROD", "STAGE")
     if approval and len(order.reason) < 5:
         raise ValueError("Опишите цель запроса для согласования (от 5 символов)")
+    if order.deployment_target == "cloud":
+        if order.service != "VM" or order.hours is None:
+            raise ValueError("Для Cloud выберите ВМ и срок от 1 до 744 часов")
+        service = {**service, "mode": "cloud_preview", "quote": quote(order.hours)}
+    elif order.hours is not None:
+        raise ValueError("Срок задаётся только для Cloud")
     return {**service, "approval": approval, "priority": PRIORITY[order.environment]}

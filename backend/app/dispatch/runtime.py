@@ -1,6 +1,7 @@
-"""Один сохранённый запуск на стенд, один процесс API и два слота Mock."""
+"""Общий приём запуска и встроенный режим двух потоков Mock."""
 
 import logging
+import os
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Event, Lock
 from time import monotonic
@@ -11,6 +12,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from scheduling.policies import Config, Job, Policy, Worker, choose
 from sqlalchemy import null, select
+
+from ..automation.mock import simulate
+from .pool import free, lock_pool, reserve
 
 log = logging.getLogger(__name__)
 SPEED = 10
@@ -40,8 +44,18 @@ class Dispatcher:
         self.guard = Lock()
         self.stopping = Event()
         self.controller = ThreadPoolExecutor(1, thread_name_prefix="dispatch")
+        self.distributed = os.getenv("INFRAFLOW_WORKERS") == "1"
         self.active = None
         self.store = state.tables["dispatch_state"]
+
+    def current(self):
+        if not self.distributed:
+            return self.active
+        with self.state.engine.connect() as conn:
+            saved = conn.execute(select(self.store)).one()
+            if saved.batch:
+                return {"owner": saved.owner, "batch": saved.batch, **saved.spec}
+        return None
 
     def close(self):
         with self.guard:
@@ -67,7 +81,10 @@ class Dispatcher:
                     self.store.update()
                     .where(self.store.c.batch.is_(None))
                     .values(
-                        batch=batch, owner=user.id, spec=spec.model_dump(mode="json")
+                        batch=batch,
+                        owner=user.id,
+                        spec=spec.model_dump(mode="json"),
+                        distributed=self.distributed,
                     )
                 )
                 if changed.rowcount != 1:
@@ -81,7 +98,8 @@ class Dispatcher:
                         "Обновите список. Нужны разные заявки Mock из вашей очереди.",
                     )
                 pending = [to_job(row) for row in rows]
-            self.launch(batch, user, spec, pending, 0, 0)
+            if not self.distributed:
+                self.launch(batch, user, spec, pending, 0, 0)
             return {"batch": batch}
 
     def restore(self):
@@ -89,7 +107,11 @@ class Dispatcher:
         t = self.state.tables
         assignments = t["assignments"]
         with self.state.engine.begin() as conn:
-            saved = conn.execute(select(self.store)).one()
+            saved = lock_pool(conn, t)
+            if saved.batch and saved.distributed != self.distributed:
+                raise RuntimeError("Завершите запуск в прежнем режиме Workers")
+            if self.distributed:
+                return
             if saved.batch is None:
                 return
             spec = Batch.model_validate(saved.spec)
@@ -124,6 +146,8 @@ class Dispatcher:
                         message,
                         result={"message": message},
                     )
+            holds = t["reservations"]
+            conn.execute(holds.delete().where(holds.c.batch == saved.batch))
             if not pending:
                 self.release(conn, saved.batch)
                 return
@@ -140,7 +164,7 @@ class Dispatcher:
         conn.execute(
             self.store.update()
             .where(self.store.c.batch == batch)
-            .values(batch=None, owner=None, spec=null(), elapsed=0)
+            .values(batch=None, owner=None, spec=null(), elapsed=0, distributed=False)
         )
 
     def launch(self, batch, user, spec, pending, position, elapsed):
@@ -206,39 +230,36 @@ class Dispatcher:
 
     def claim(self, job, worker, user, spec, batch, position, now):
         t = self.state.tables
-        note = f"{spec.policy.value} · W{worker.id} · выбор №{position} · {job.cpu} vCPU, {job.ram} ГиБ · Mock ×{SPEED}"
         with self.state.engine.begin() as conn:
-            changed = conn.execute(
-                self.store.update()
-                .where(self.store.c.batch == batch)
-                .values(elapsed=now)
-            )
-            if changed.rowcount != 1:
+            saved = lock_pool(conn, t)
+            if saved.batch != batch or saved.distributed:
                 raise RuntimeError("Запуск уже закрыт")
-            self.transition(conn, t, job.id, user, "QUEUED", "RUNNING", note)
-            conn.execute(
-                t["assignments"]
-                .insert()
-                .values(
-                    request_id=job.id,
-                    batch=batch,
-                    slot=worker.id,
-                    policy=spec.policy.value,
-                    position=position,
-                    ram_limit=spec.ram,
-                    started=self.utc(),
-                )
+            reserve(conn, t, saved, job, worker.id, position, now)
+            self.accept(conn, job, worker, user, spec, batch, position)
+
+    def accept(self, conn, job, worker, user, spec, batch, position):
+        t = self.state.tables
+        note = f"{spec.policy.value} · W{worker.id} · выбор №{position} · {job.cpu} vCPU, {job.ram} ГиБ · Mock ×{SPEED}"
+        self.transition(conn, t, job.id, user, "QUEUED", "RUNNING", note)
+        conn.execute(
+            t["assignments"]
+            .insert()
+            .values(
+                request_id=job.id,
+                batch=batch,
+                slot=worker.id,
+                policy=spec.policy.value,
+                position=position,
+                ram_limit=spec.ram,
+                started=self.utc(),
             )
+        )
 
     def execute(self, job, user):
-        interrupted = self.stopping.wait(job.estimate / SPEED)
-        status = "FAILED" if interrupted else "COMPLETED"
-        message = (
-            "Выполнение прервано остановкой стенда"
-            if interrupted
-            else "Mock завершён. Ресурс не выделялся."
-        )
+        status, result = simulate(job, SPEED, self.stopping.wait)
         with self.state.engine.begin() as conn:
+            lock_pool(conn, self.state.tables)
+            free(conn, self.state.tables, job.id)
             self.transition(
                 conn,
                 self.state.tables,
@@ -246,6 +267,6 @@ class Dispatcher:
                 user,
                 "RUNNING",
                 status,
-                message,
-                result={"message": message},
+                result["message"],
+                result=result,
             )

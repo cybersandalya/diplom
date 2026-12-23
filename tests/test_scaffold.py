@@ -53,3 +53,25 @@ def test_docker_portal_defaults():
     assert migrate["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert web["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
     assert web["image"] == migrate["image"]
+
+
+def test_isolated_mock_services():
+    workers = yaml.safe_load(
+        (ROOT / "compose.workers.yaml").read_text(encoding="utf-8")
+    )["services"]
+    monitor = yaml.safe_load(
+        (ROOT / "compose.monitor.yaml").read_text(encoding="utf-8")
+    )["services"]
+    assert workers["web"]["environment"]["INFRAFLOW_WORKERS"] == "1"
+    for service in (
+        workers["scheduler"],
+        workers["worker1"],
+        workers["worker2"],
+        monitor["metrics"],
+    ):
+        assert service["volumes"] == ["app_key:/run/app:ro"]
+        assert not service.get("ports")
+        assert "redis" not in service["depends_on"]
+    assert not workers["redis"].get("ports") and not monitor["prometheus"].get("ports")
+    assert monitor["grafana"]["ports"][0].startswith("127.0.0.1:")
+    assert {workers[n]["command"][-1] for n in ("worker1", "worker2")} == {"1", "2"}

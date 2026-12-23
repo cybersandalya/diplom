@@ -17,9 +17,12 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from .automation.cloud import TARIFF, prepare
 from .automation.local_git import provision
 from .catalog.services import PRIORITY, Order, catalog, profile
 from .database import data_dir, database, dispatcher_lock, migrate
+from .dispatch.monitor import assignments_csv, snapshot
+from .dispatch.pool import free, lock_pool
 from .dispatch.runtime import Batch, Dispatcher
 
 router = APIRouter(prefix="/api")
@@ -53,6 +56,8 @@ async def lifespan(app):
                     "events",
                     "assignments",
                     "dispatch_state",
+                    "workers",
+                    "reservations",
                 ],
             )
             app.state.engine = engine
@@ -124,15 +129,47 @@ def current(user: SessionUser):
 CurrentUser = Annotated[RowMapping, Depends(current)]
 
 
+@router.get("/ready")
+def readiness(request: Request):
+    state = request.app.state
+    with state.engine.connect() as conn:
+        conn.execute(select(state.tables["dispatch_state"].c.id)).one()
+    return {"ready": True}
+
+
+def admin(user: CurrentUser):
+    if user.role != "admin":
+        raise HTTPException(403, "Нужна роль администратора")
+
+
+@router.get("/admin/monitor", dependencies=[Depends(admin)])
+def monitor(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return snapshot(request.app.state)
+
+
+@router.get("/admin/assignments.csv", dependencies=[Depends(admin)])
+def export_assignments(request: Request):
+    return Response(
+        content=assignments_csv(request.app.state),
+        media_type="text/csv",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": "attachment; filename=mock-assignments.csv",
+        },
+    )
+
+
 @router.get("/portal")
 def portal(request: Request, response: Response, user: SessionUser):
     state = request.app.state
-    active = state.dispatcher.active
+    active = state.dispatcher.current()
     response.headers["Cache-Control"] = "no-store"
     return {
         "account": public(user) if user else None,
         "dispatch": active if active and user and active["owner"] == user.id else None,
         "services": catalog(state.local_git),
+        "tariff": TARIFF,
         "priorities": PRIORITY,
         "database": state.engine.dialect.name,
     }
@@ -318,7 +355,11 @@ def create(
                 .mappings()
                 .first()
             )
-            if not existing or existing.params != body.model_dump():
+            if (
+                not existing
+                or {"deployment_target": "on_prem", "hours": None, **existing.params}
+                != body.model_dump()
+            ):
                 raise HTTPException(
                     409, "Ключ уже использован для другой заявки"
                 ) from None
@@ -359,6 +400,8 @@ def perform(state, user, rid, action, note):
         dispatcher.guard if action == "execute" else nullcontext(),
         state.engine.begin() as conn,
     ):
+        if action == "cancel":
+            lock_pool(conn, t)
         row = conn.execute(select(table).where(table.c.id == rid)).mappings().first()
         reviewer = user.role in ("approver", "admin")
         if not row or (row.owner != user.id and not reviewer):
@@ -380,12 +423,13 @@ def perform(state, user, rid, action, note):
                 queued=utc() if action == "approve" else None,
             )
             return {"status": target}
-        if user.id != row.owner and user.role != "admin":
+        if user.id != row.owner and (user.role != "admin" or action == "execute"):
             raise HTTPException(403, "Недостаточно прав")
         if action == "cancel":
             if row.status not in ("QUEUED", "PENDING_APPROVAL"):
                 raise HTTPException(409, "Отмена доступна только до старта")
             transition(conn, t, rid, user, row.status, "CANCELLED", note)
+            free(conn, t, rid)
             return {"status": "CANCELLED"}
         if action != "execute":
             raise HTTPException(404, "Неизвестное действие")
@@ -403,6 +447,8 @@ def perform(state, user, rid, action, note):
             result = provision(
                 data_dir() / "repositories", rid, UUID(row.key), row.params["option"]
             )
+        elif row.mode == "cloud_preview":
+            result = prepare(row.params, row.profile)
         elif row.mode == "mock":
             result = {
                 "message": "Сценарий проверен в mock. Инфраструктурный ресурс не создан."
@@ -412,7 +458,7 @@ def perform(state, user, rid, action, note):
         status = "COMPLETED"
     except Exception:
         log.exception("Ошибка исполнения заявки %s", rid)
-        result = {"message": "Ошибка адаптера. Проверьте Git и каталог репозиториев."}
+        result = {"message": "Ошибка адаптера. Проверьте настройки услуги."}
         status = "FAILED"
     with state.engine.begin() as conn:
         transition(

@@ -83,6 +83,7 @@ def simulate(
         utilization=100 * sum(durations.values()) / (len(workers) * span),
         finish=finish,
         decision_us=mean(times) / 1000,
+        decision_p95_us=sorted(times)[ceil(0.95 * len(times)) - 1] / 1000,
     )
     return dict(name=policy.value, schedule=schedule, metrics=metrics)
 

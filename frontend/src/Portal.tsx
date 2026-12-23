@@ -27,6 +27,7 @@ import {
   Play,
   Cpu,
 } from "lucide-react";
+import Monitor from "./Monitor";
 import { initial, type Scenario, type Service } from "./model";
 
 type Account = {
@@ -34,7 +35,20 @@ type Account = {
   id: number;
   role: "user" | "approver" | "admin";
 };
+type Tariff = {
+  version: string;
+  hourly_kopecks: number;
+  cpu: number;
+  ram_gib: number;
+  disk_gib: number;
+};
+const rubles = (kopecks: number) =>
+  (kopecks / 100).toLocaleString("ru-RU", {
+    style: "currency",
+    currency: "RUB",
+  });
 type Profile = {
+  quote?: Tariff & { hours: number; total_kopecks: number };
   code: Service;
   title: string;
   options: string[];
@@ -45,6 +59,7 @@ type Profile = {
   mode: string;
 };
 type PortalData = {
+  tariff: Tariff;
   account: Account | null;
   dispatch: {
     batch: string;
@@ -80,7 +95,11 @@ type Entry = {
   mode: string;
   created: string;
   queued: string | null;
-  result?: { path?: string; message: string };
+  result?: {
+    path?: string;
+    message: string;
+    tfvars?: Record<string, string | number>;
+  };
   history: { status: string; note: string; actor: string; at: string }[];
 };
 const names: Record<string, string> = {
@@ -109,14 +128,21 @@ const titles = [
   "Карточка заявки",
   "Вход",
   "Регистрация",
+  "Мониторинг",
 ];
 const icons = [LayoutGrid, Inbox, HardDrive, ClipboardCheck];
 const number = (n: number) => "IF-" + String(n).padStart(4, "0");
 const when = (t: string) => new Date(t).toLocaleString("ru-RU");
 const local = (s: Profile) => s.mode === "local_git";
-const badge = (s: Profile) => (
+const badge = (s: Profile, catalog = false) => (
   <span className={"tag " + (local(s) ? "good" : "")}>
-    {local(s) ? "Локальный Git" : "Mock"}
+    {local(s)
+      ? "Локальный Git"
+      : s.mode === "cloud_preview"
+        ? "Cloud · расчёт"
+        : catalog && s.code === "VM"
+          ? "Mock / Cloud"
+          : "Mock"}
   </span>
 );
 const status = (s: string) => <span className={"tag " + s}>{names[s]}</span>;
@@ -401,6 +427,8 @@ export default function Portal({
   const [selected, select] = useState<Profile>();
   const [id, show] = useState(0);
   const [backPage, back] = useState(1);
+  const [cloud, setCloud] = useState(false);
+  const [hours, setHours] = useState("24");
   const [env, environment] = useState("DEV");
   const [search, query] = useState("");
   const [filter, filterBy] = useState("");
@@ -416,7 +444,7 @@ export default function Portal({
   );
   const resources = own.filter((o) => o.result?.path);
   const queued = own
-    .filter((o) => o.status === "QUEUED")
+    .filter((o) => o.status === "QUEUED" && o.mode !== "cloud_preview")
     .sort((a, b) => a.queued!.localeCompare(b.queued!) || a.id - b.id);
   const entry = orders.find((o) => o.id === id);
   function go(p: number) {
@@ -485,6 +513,8 @@ export default function Portal({
     go(5);
   }
   function start(s: Profile) {
+    setCloud(false);
+    setHours("24");
     select(s);
     environment("DEV");
     rekey(crypto.randomUUID());
@@ -497,7 +527,13 @@ export default function Portal({
       if (page === 4) {
         const res = await api(
           "orders",
-          { ...data, service: selected!.code },
+          {
+            ...data,
+            service: selected!.code,
+            ...(cloud
+              ? { deployment_target: "cloud", hours: Number(hours) }
+              : {}),
+          },
           key,
         );
         await refresh();
@@ -562,6 +598,12 @@ export default function Portal({
         </div>
         <section>
           <small>Портал</small>
+          {user?.role === "admin" && (
+            <button onClick={() => nav(8)} className={page === 8 ? "on" : ""}>
+              <Cpu />
+              Мониторинг
+            </button>
+          )}
           {icons.map((Icon, i) =>
             i === 3 && (!user || user.role === "user") ? null : (
               <button
@@ -653,6 +695,7 @@ export default function Portal({
               </button>
             </div>
           )}
+          {page === 8 && user?.role === "admin" && <Monitor />}
           {page === 0 && (
             <>
               <div className="heading">
@@ -685,9 +728,13 @@ export default function Portal({
                       <Artwork code={s.code} />
                       <div className="tileBody">
                         <h2>{s.title}</h2>
-                        <p>{copy[s.code]}</p>
+                        <p>
+                          {s.code === "VM"
+                            ? "Локальный Mock или расчёт Cloud для Terraform."
+                            : copy[s.code]}
+                        </p>
                         <div className="foot">
-                          {badge(s)}
+                          {badge(s, true)}
                           <span>
                             Заказать <ArrowRight />
                           </span>
@@ -907,7 +954,11 @@ export default function Portal({
                                 <td>
                                   <b>{o.params.name}</b>
                                   <small>
-                                    {o.profile.code} · {o.params.project}
+                                    {o.profile.code}
+                                    {o.mode === "cloud_preview"
+                                      ? " · Cloud"
+                                      : ""}{" "}
+                                    · {o.params.project}
                                   </small>
                                 </td>
                                 <td>{o.params.environment}</td>
@@ -935,11 +986,45 @@ export default function Portal({
               </button>
               <div className="heading">
                 <h1>{selected.title}</h1>
-                {badge(selected)}
+                {cloud ? (
+                  <span className="tag">Cloud · расчёт</span>
+                ) : (
+                  badge(selected)
+                )}
               </div>
               <form className="orderGrid" onSubmit={submit}>
                 <div className="panel formStack">
                   <h2>Параметры заявки</h2>
+                  {selected.code === "VM" && (
+                    <>
+                      <label>
+                        Размещение
+                        <select
+                          value={cloud ? "cloud" : "on_prem"}
+                          onChange={(e) => setCloud(e.target.value === "cloud")}
+                        >
+                          <option value="on_prem">On-premise · Mock</option>
+                          <option value="cloud">
+                            Cloud · Terraform без провайдера
+                          </option>
+                        </select>
+                      </label>
+                      {cloud && (
+                        <label>
+                          Срок, часов
+                          <input
+                            type="number"
+                            min={1}
+                            max={744}
+                            step={1}
+                            required
+                            value={hours}
+                            onChange={(e) => setHours(e.target.value)}
+                          />
+                        </label>
+                      )}
+                    </>
+                  )}
                   <label>
                     Название ресурса
                     <input
@@ -1008,12 +1093,38 @@ export default function Portal({
                         "Согласование",
                         approval ? "Требуется" : "Автоматически",
                       ],
-                      ["Прогноз", selected.estimate + " с"],
-                      ["SLA", selected.sla + " с"],
-                      [
-                        "Профиль операции",
-                        selected.cpu + " vCPU · " + selected.ram + " ГиБ",
-                      ],
+                      ...(cloud
+                        ? [
+                            [
+                              "Размер ВМ",
+                              info.tariff.cpu +
+                                " vCPU · " +
+                                info.tariff.ram_gib +
+                                " ГиБ · диск " +
+                                info.tariff.disk_gib +
+                                " ГиБ",
+                            ],
+                            [
+                              "Учебный тариф",
+                              rubles(info.tariff.hourly_kopecks) + " / ч",
+                            ],
+                            [
+                              "Расчёт",
+                              Number.isInteger(+hours) &&
+                              +hours >= 1 &&
+                              +hours <= 744
+                                ? rubles(+hours * info.tariff.hourly_kopecks)
+                                : "Укажите 1–744 ч",
+                            ],
+                          ]
+                        : [
+                            ["Прогноз", selected.estimate + " с"],
+                            ["SLA", selected.sla + " с"],
+                            [
+                              "Профиль операции",
+                              selected.cpu + " vCPU · " + selected.ram + " ГиБ",
+                            ],
+                          ]),
                     ].map(([k, v]) => (
                       <div key={k}>
                         <dt>{k}</dt>
@@ -1022,10 +1133,12 @@ export default function Portal({
                     ))}
                   </dl>
                   <p>
-                    {local(selected)
-                      ? "После постановки в очередь запустите создание репозитория из карточки."
-                      : "В режиме Mock сохраняется заявка. Выделение ресурса имитируется."}{" "}
-                    Прогноз задан профилем услуги.
+                    {cloud
+                      ? "В карточке заявки нажмите «Подготовить Terraform» и скачайте переменные. Учебная цена не связана с тарифами провайдера. Создания ВМ и списаний нет."
+                      : local(selected)
+                        ? "После постановки в очередь запустите создание репозитория из карточки."
+                        : "В режиме Mock сохраняется заявка. Выделение ресурса имитируется."}{" "}
+                    {!cloud && "Прогноз задан профилем услуги."}
                   </p>
                   <button className="btn blue justify-center" disabled={busy}>
                     Отправить заявку
@@ -1063,14 +1176,40 @@ export default function Portal({
                       ["Проект", entry.params.project],
                       ["Окружение", entry.params.environment],
                       ["Конфигурация", entry.params.option],
+                      ...(entry.profile.quote
+                        ? [
+                            ["Размещение", "Cloud · Terraform"],
+                            [
+                              "Размер ВМ",
+                              entry.profile.quote.cpu +
+                                " vCPU · " +
+                                entry.profile.quote.ram_gib +
+                                " ГиБ · диск " +
+                                entry.profile.quote.disk_gib +
+                                " ГиБ",
+                            ],
+                            [
+                              "Учебная цена",
+                              entry.profile.quote.hours +
+                                " ч × " +
+                                rubles(entry.profile.quote.hourly_kopecks) +
+                                " = " +
+                                rubles(entry.profile.quote.total_kopecks),
+                            ],
+                          ]
+                        : []),
                       ["Приоритет", entry.profile.priority + " из 5"],
-                      [
-                        "Прогноз / SLA",
-                        entry.profile.estimate +
-                          " с / " +
-                          entry.profile.sla +
-                          " с",
-                      ],
+                      ...(entry.profile.quote
+                        ? []
+                        : [
+                            [
+                              "Прогноз / SLA",
+                              entry.profile.estimate +
+                                " с / " +
+                                entry.profile.sla +
+                                " с",
+                            ],
+                          ]),
                       ["Обоснование", entry.params.reason || "—"],
                     ].map(([k, v]) => (
                       <div key={k}>
@@ -1082,10 +1221,27 @@ export default function Portal({
                   {entry.result && (
                     <div className="receipt">
                       <b>{entry.result.message}</b>
+                      {entry.result.tfvars && (
+                        <a
+                          className="btn small"
+                          download={"if-" + entry.id + ".tfvars.json"}
+                          href={
+                            "data:application/json;charset=utf-8," +
+                            encodeURIComponent(
+                              JSON.stringify(entry.result.tfvars, null, 2),
+                            )
+                          }
+                        >
+                          Скачать .tfvars.json
+                        </a>
+                      )}
                       {entry.result.path && (
                         <>
                           {entry.result.path.startsWith("./") && (
-                            <small>Путь относительно папки проекта на компьютере с Docker.</small>
+                            <small>
+                              Путь относительно папки проекта на компьютере с
+                              Docker.
+                            </small>
                           )}
                           <code>{entry.result.path}</code>
                           <button
@@ -1116,9 +1272,11 @@ export default function Portal({
                               disabled={busy}
                               onClick={() => act("execute")}
                             >
-                              {local(entry.profile)
-                                ? "Создать репозиторий"
-                                : "Выполнить в Mock"}
+                              {entry.mode === "cloud_preview"
+                                ? "Подготовить Terraform"
+                                : local(entry.profile)
+                                  ? "Создать репозиторий"
+                                  : "Выполнить в Mock"}
                             </button>
                           )}
                         <button

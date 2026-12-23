@@ -79,7 +79,8 @@ def grant_app(conn):
         "USAGE ON SCHEMA public",
         "SELECT, INSERT ON users, events, assignments",
         "SELECT, INSERT, UPDATE ON requests",
-        "SELECT, UPDATE ON dispatch_state",
+        "SELECT, UPDATE ON dispatch_state, workers",
+        "SELECT, INSERT, DELETE ON reservations",
         "SELECT, INSERT, DELETE ON sessions",
         "USAGE ON ALL SEQUENCES IN SCHEMA public",
     ]:

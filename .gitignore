@@ -26,3 +26,9 @@ build/
 Thumbs.db
 experiments/results/
 *.dump
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash.log

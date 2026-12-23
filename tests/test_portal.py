@@ -1,3 +1,4 @@
+import csv
 import os
 import secrets
 import subprocess
@@ -13,6 +14,7 @@ from sqlalchemy import select
 
 from backend.app.database import database, dispatcher_lock
 from backend.app.dispatch import runtime
+from backend.app.dispatch.processes import Executor, Scheduler
 from backend.app.main import app
 from backend.app.portal import hasher
 
@@ -34,6 +36,13 @@ def isolated_db(tmp_path, monkeypatch):
     monkeypatch.delenv("INFRAFLOW_DB_SECRETS", raising=False)
     monkeypatch.delenv("INFRAFLOW_GIT_BIND", raising=False)
     monkeypatch.delenv("INFRAFLOW_LOCAL_GIT", raising=False)
+    for name in (
+        "INFRAFLOW_WORKERS",
+        "INFRAFLOW_MOCK_TIMEOUT",
+        "INFRAFLOW_MOCK_FAIL",
+        "INFRAFLOW_REDIS",
+    ):
+        monkeypatch.delenv(name, raising=False)
     # Отдельная временная БД создаётся только для явного интеграционного теста.
     if url := os.getenv("INFRAFLOW_TEST_URL"):
         if not url.endswith("/infraflow_test"):
@@ -138,6 +147,10 @@ def test_pool_and_cancel(client, monkeypatch, ram, count):
         ]
         assert {r["assignment"]["slot"] for r in running} == set(range(1, count + 1))
         assert sum(r["profile"]["ram"] for r in running) == ram
+        with app.state.engine.connect() as conn:
+            holds = conn.execute(select(app.state.tables["reservations"])).all()
+            assert {h.request_id for h in holds} == set(ids[:count])
+            assert sum(h.ram for h in holds) == ram and sum(h.cpu for h in holds) <= 8
     finally:
         release.set()
     rows = await_batch(client)
@@ -266,6 +279,78 @@ def test_crash_recovery(isolated_db, monkeypatch):
         assert await_batch(client)[-1]["status"] == "COMPLETED"
 
 
+@pytest.mark.parametrize("reason", ["TIMEOUT", "SIMULATED_FAILURE"])
+def test_mock_failure(client, monkeypatch, reason):
+    register(client)
+    monkeypatch.setattr(runtime, "SPEED", 1000)
+    if reason == "TIMEOUT":
+        monkeypatch.setenv("INFRAFLOW_MOCK_TIMEOUT", "0.001")
+    else:
+        monkeypatch.setenv("INFRAFLOW_MOCK_FAIL", "VM")
+    rid = create(client, {**order, "environment": "TEST"}).json()["id"]
+    assert dispatch(client, [rid]).status_code == 202
+    (row,) = await_batch(client)
+    assert row["status"] == "FAILED" and row["result"]["code"] == reason
+    with app.state.engine.connect() as conn:
+        assert not conn.execute(select(app.state.tables["reservations"])).all()
+
+
+def test_process_queue(client, monkeypatch):
+    register(client)
+    d = app.state.dispatcher
+    monkeypatch.setattr(d, "distributed", True)
+    ids = [
+        create(client, {**order, "environment": "TEST"}).json()["id"] for _ in range(4)
+    ]
+    assert dispatch(client, ids, ram=6).status_code == 202
+    s = Scheduler(d)
+    one, two = Executor(d, 1), Executor(d, 2)
+    assert one.beat() and two.beat()
+    assert not Executor(d, 1).beat()
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(lambda _: Scheduler(d).tick(), range(2))).count(1) == 1
+    assert action(client, ids[0], "cancel").status_code == 200
+    assert one.take() is None
+    assert s.tick() == 1
+    # Просрочка до принятия. Вторая попытка допускается без события RUNNING.
+    w = app.state.tables["workers"]
+
+    def expire():
+        with app.state.engine.begin() as conn:
+            conn.execute(w.update().where(w.c.slot == 1).values(heartbeat=0))
+
+    expire()
+    assert s.tick() == 2
+    assert not one.take()
+    job = two.take()
+    assert job.id == ids[1] and not two.take()
+    assert action(client, job.id, "cancel").status_code == 409
+    assert two.finish(job, "COMPLETED", {"message": "ok"})
+    assert one.beat()
+    assert s.tick() == 1
+    lost = one.take()
+    expire()
+    assert one.beat()
+    assert not one.finish(lost, "COMPLETED", {"message": "late"})
+    expire()
+    assert s.tick() == 2
+    assert not one.finish(lost, "COMPLETED", {"message": "late"})
+    assert two.finish(two.take(), "COMPLETED", {"message": "ok"})
+    assert not s.tick()
+    rows = await_batch(client)
+    assert [r["status"] for r in rows] == [
+        "CANCELLED",
+        "COMPLETED",
+        "FAILED",
+        "COMPLETED",
+    ]
+    assert rows[2]["result"]["code"] == "WORKER_LOST"
+    assert [r["assignment"]["position"] for r in rows[1:]] == [1, 2, 3]
+    assert all(
+        sum(e["status"] == "RUNNING" for e in r["history"]) == 1 for r in rows[1:]
+    )
+
+
 def test_dispatch_permissions(client):
     assert dispatch(client, [1]).status_code == 401
     register(client)
@@ -344,7 +429,7 @@ def test_account_and_permissions(client):
     assert action(client, rid, "cancel").status_code == 409
 
 
-def create_reviewer():
+def create_reviewer(role="approver"):
     reviewer = {
         "email": uuid4().hex + "@example.org",
         "password": secrets.token_urlsafe(16),
@@ -355,10 +440,73 @@ def create_reviewer():
             users.insert().values(
                 email=reviewer["email"],
                 password_hash=hasher.hash(reviewer["password"]),
-                role="approver",
+                role=role,
             )
         )
     return reviewer
+
+
+def test_monitor_and_csv(client, monkeypatch):
+    assert client.get("/api/ready").json() == {"ready": True}
+    monitor = "/api/admin/monitor"
+    export = "/api/admin/assignments.csv"
+    assert client.get(monitor).status_code == 401
+    register(client)
+    assert client.get(monitor).status_code == client.get(export).status_code == 403
+    monkeypatch.setattr(runtime, "SPEED", 1000)
+    rid = create(client, {**order, "environment": "DEV"}).json()["id"]
+    batch = dispatch(client, [rid]).json()["batch"]
+    await_batch(client)
+    assert (
+        client.post("/api/auth/login", json=create_reviewer("admin")).status_code == 200
+    )
+    view = client.get(monitor).json()
+    assert view["counts"]["COMPLETED"] >= 1 and len(view["slots"]) == 2
+    assert view["ram"] == view["cpu"] == 0
+    data = list(csv.DictReader(client.get(export).text.splitlines()))
+    (row,) = [r for r in data if r["batch"] == batch]
+    assert row["request_id"] == str(rid) and row["status"] == "COMPLETED"
+    assert row["ram_gib"] == "6" and "email" not in row
+
+
+def test_cloud_preview(client):
+    account = register(client)
+    body = {**order, "deployment_target": "cloud", "hours": 24}
+    for hours in [None, True, 0, 745, 1.2]:
+        assert create(client, {**body, "hours": hours}).status_code == 422
+    assert (
+        create(client, {**body, "service": "Git", "option": "main"}).status_code == 422
+    )
+    assert create(client, {**body, "hourly_kopecks": 0}).status_code == 422
+    assert create(client, {**body, "command": "apply"}).status_code == 422
+    key = str(uuid4())
+    rid = create(client, body, key).json()["id"]
+    assert create(client, body, key).json()["id"] == rid
+    assert create(client, {**body, "hours": 11}, key).status_code == 409
+    assert action(client, rid, "execute").status_code == 409
+    reviewer = create_reviewer()
+    assert client.post("/api/auth/login", json=reviewer).status_code == 200
+    assert action(client, rid, "approve").status_code == 200
+    assert client.post("/api/auth/login", json=account).status_code == 200
+    assert dispatch(client, [rid]).status_code == 409
+    assert action(client, rid, "execute").json()["status"] == "COMPLETED"
+    (row,) = client.get("/api/orders").json()
+    assert (
+        row["mode"] == "cloud_preview"
+        and row["profile"]["quote"]["total_kopecks"] == 10800
+    )
+    assert row["result"]["tfvars"] == dict(
+        vm_name=body["name"],
+        os_image="Ubuntu 24.04",
+        vcpu=2,
+        ram_gib=4,
+        disk_gib=20,
+        hours=24,
+        hourly_kopecks=450,
+    )
+    assert action(client, rid, "execute").status_code == 409
+    assert client.post("/api/auth/login", json=reviewer).status_code == 200
+    assert "tfvars" not in client.get("/api/orders").json()[0]["result"]
 
 
 def test_reviewer(client):

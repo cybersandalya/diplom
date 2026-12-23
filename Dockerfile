@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
     && useradd --uid 10001 --create-home portal
 COPY requirements*.txt ./
 COPY scheduling ./scheduling
-RUN python -m pip install --no-cache-dir -r requirements.txt
+RUN python -m pip install --no-cache-dir -r requirements.txt redis==5.2.1
 COPY alembic.ini ./
 COPY backend ./backend
 COPY --from=frontend /ui/dist ./frontend/dist

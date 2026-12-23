@@ -1,0 +1,31 @@
+x-process: &process
+  image: infraflow-portal:local
+  pull_policy: never
+  restart: on-failure
+  environment:
+    INFRAFLOW_DB_SECRETS: /run/app
+    INFRAFLOW_REDIS: redis
+    INFRAFLOW_MOCK_TIMEOUT: ${INFRAFLOW_MOCK_TIMEOUT:-60}
+    INFRAFLOW_MOCK_FAIL: ${INFRAFLOW_MOCK_FAIL:-}
+  volumes:
+    - app_key:/run/app:ro
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  web:
+    environment:
+      INFRAFLOW_WORKERS: "1"
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+  scheduler:
+    <<: *process
+    command: ["python", "-m", "backend.queue_process"]
+  worker1:
+    <<: *process
+    command: ["python", "-m", "backend.queue_process", "--slot", "1"]
+  worker2:
+    <<: *process
+    command: ["python", "-m", "backend.queue_process", "--slot", "2"]
