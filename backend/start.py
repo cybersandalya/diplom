@@ -63,7 +63,7 @@ def build():
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="start-native.cmd")
+    parser = argparse.ArgumentParser(prog="python -m backend.start")
     parser.add_argument(
         "--build-only", action="store_true", help="Только собрать проект"
     )
@@ -77,10 +77,12 @@ def main():
     if args.build_only:
         return
     if args.git and not shutil.which("git"):
-        raise SystemExit("Установите Git или запустите start-native.cmd без --git.")
+        raise SystemExit(
+            "Установите Git или запустите python -m backend.start без --git."
+        )
     if os.getenv("INFRAFLOW_DATABASE_URL"):
         raise SystemExit(
-            "Для внешней БД используйте demo.cmd после применения миграций."
+            "Для внешней БД после миграций запустите python -m uvicorn backend.app.main:app --port 8001."
         )
     if (
         not shutil.which("docker")
@@ -92,7 +94,7 @@ def main():
         != b"linux"
     ):
         raise SystemExit(
-            "Запустите Docker Desktop с Linux-контейнерами и повторите запуск. Для SQLite доступен demo-offline-git.cmd."
+            "Запустите Docker Desktop с Linux-контейнерами. Запуск с SQLite описан в README.md."
         )
     run(sys.executable, "-m", "backend.bootstrap")
     os.environ["INFRAFLOW_LOCAL_GIT"] = "1" if args.git else "0"
