@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .automation.local_git import provision
 from .catalog.services import PRIORITY, Order, catalog, profile
-from .database import data_dir, database, migrate
+from .database import data_dir, database, dispatcher_lock, migrate
 from .dispatch.runtime import Batch, Dispatcher
 
 router = APIRouter(prefix="/api")
@@ -39,21 +39,31 @@ def timestamp(value):
 async def lifespan(app):
     engine = database()
     try:
-        # Изменения PostgreSQL выполняет только оператор миграций.
-        if engine.dialect.name == "sqlite":
-            migrate(engine)
-        meta = MetaData()
-        meta.reflect(
-            engine, only=["users", "sessions", "requests", "events", "assignments"]
-        )
-        app.state.engine = engine
-        app.state.tables = meta.tables
-        app.state.local_git = os.getenv("INFRAFLOW_LOCAL_GIT") == "1"
-        app.state.dispatcher = Dispatcher(app.state, transition, utc)
-        try:
-            yield
-        finally:
-            app.state.dispatcher.close()
+        with dispatcher_lock(engine):
+            # Изменения PostgreSQL выполняет только оператор миграций.
+            if engine.dialect.name == "sqlite":
+                migrate(engine)
+            meta = MetaData()
+            meta.reflect(
+                engine,
+                only=[
+                    "users",
+                    "sessions",
+                    "requests",
+                    "events",
+                    "assignments",
+                    "dispatch_state",
+                ],
+            )
+            app.state.engine = engine
+            app.state.tables = meta.tables
+            app.state.local_git = os.getenv("INFRAFLOW_LOCAL_GIT") == "1"
+            app.state.dispatcher = Dispatcher(app.state, transition, utc)
+            try:
+                app.state.dispatcher.restore()
+                yield
+            finally:
+                app.state.dispatcher.close()
     finally:
         engine.dispose()
 
@@ -379,7 +389,8 @@ def perform(state, user, rid, action, note):
             return {"status": "CANCELLED"}
         if action != "execute":
             raise HTTPException(404, "Неизвестное действие")
-        if dispatcher.active and rid in dispatcher.active["ids"]:
+        saved = conn.scalar(select(t["dispatch_state"].c.spec))
+        if saved and rid in saved["ids"]:
             raise HTTPException(409, "Эта заявка уже передана планировщику")
         if row.mode == "local_git" and not state.local_git:
             raise HTTPException(409, "Локальный Git отключён")

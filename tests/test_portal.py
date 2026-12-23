@@ -1,5 +1,7 @@
 import os
 import secrets
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic, sleep
@@ -9,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from backend.app.database import database
+from backend.app.database import database, dispatcher_lock
 from backend.app.dispatch import runtime
 from backend.app.main import app
 from backend.app.portal import hasher
@@ -26,7 +28,7 @@ order = {
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setenv("INFRAFLOW_HOME", str(tmp_path))
     monkeypatch.delenv("INFRAFLOW_DATABASE_URL", raising=False)
     monkeypatch.delenv("INFRAFLOW_DB_SECRETS", raising=False)
@@ -37,6 +39,10 @@ def client(tmp_path, monkeypatch):
         if not url.endswith("/infraflow_test"):
             raise ValueError("Нужна отдельная БД infraflow_test")
         monkeypatch.setenv("INFRAFLOW_DATABASE_URL", url)
+
+
+@pytest.fixture
+def client(isolated_db):
     with TestClient(app, headers=headers) as client:
         yield client
 
@@ -139,6 +145,125 @@ def test_pool_and_cancel(client, monkeypatch, ram, count):
     if ram == 6:
         assert rows[0]["history"][-1]["at"] <= rows[1]["history"][-2]["at"]
     assert "assignment" not in rows[-1]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_restart_before_first_assignment(isolated_db, monkeypatch, cancel):
+    with TestClient(app, headers=headers) as client:
+        register(client)
+        token = client.cookies["infraflow"]
+        rid = create(client, {**order, "environment": "TEST"}).json()["id"]
+        # Успели подтвердить запуск, но контроллер ещё не приступил к выбору.
+        monkeypatch.setattr(
+            app.state.dispatcher.controller, "submit", lambda *args: None
+        )
+        batch = dispatch(client, [rid]).json()["batch"]
+        if cancel:
+            assert action(client, rid, "cancel").status_code == 200
+    monkeypatch.setattr(runtime, "SPEED", 1000)
+    with TestClient(app, headers=headers) as client:
+        client.cookies.set("infraflow", token)
+        (row,) = await_batch(client)
+        if cancel:
+            assert row["status"] == "CANCELLED"
+            assert "assignment" not in row
+        else:
+            assert row["status"] == "COMPLETED"
+            assert row["assignment"]["batch"] == batch
+            assert row["assignment"]["position"] == 1
+        assert app.state.dispatcher.active is None
+        with app.state.engine.connect() as conn:
+            assert (
+                conn.scalar(select(app.state.tables["dispatch_state"].c.batch)) is None
+            )
+
+
+def test_second_dispatcher_blocked(client):
+    engine = database()
+    try:
+        with pytest.raises(RuntimeError, match="уже запущен диспетчер"):
+            with dispatcher_lock(engine):
+                pytest.fail("Второй API получил доступ к восстановлению")
+    finally:
+        engine.dispose()
+
+
+def crash_during_dispatch():
+    """Только для дочернего процесса. Прерываем API без вызова lifespan shutdown."""
+    with TestClient(app, headers=headers) as client:
+        client.cookies.set("infraflow", sys.stdin.readline().strip())
+        ids = [int(value) for value in sys.stdin.readline().split()]
+        runtime.SPEED = 1000
+        dispatcher = app.state.dispatcher
+        execute = dispatcher.execute
+        ready = Event()
+
+        def block_second(job, user):
+            if job.id == ids[1]:
+                ready.set()
+                assert Event().wait(10), "Процесс должен завершиться аварийно"
+            execute(job, user)
+
+        dispatcher.execute = block_second
+        reply = dispatch(client, ids, policy="SJF", ram=6)
+        assert reply.status_code == 202
+        assert ready.wait(5)
+        assert action(client, ids[-1], "cancel").status_code == 200
+        print(reply.json()["batch"], flush=True)
+        os._exit(23)
+
+
+def test_crash_recovery(isolated_db, monkeypatch):
+    with TestClient(app, headers=headers) as client:
+        register(client)
+        token = client.cookies["infraflow"]
+        ids = [
+            create(client, {**order, "environment": "TEST"}).json()["id"]
+            for _ in range(11)
+        ]
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import runpy, sys; runpy.run_path(sys.argv[1])['crash_during_dispatch']()",
+            __file__,
+        ],
+        input=token + "\n" + " ".join(map(str, ids[:10])) + "\n",
+        text=True,
+        stdout=subprocess.PIPE,
+        timeout=30,
+    )
+    assert child.returncode == 23
+    batch = child.stdout.strip().splitlines()[-1]
+    monkeypatch.setattr(runtime, "SPEED", 1000)
+    with TestClient(app, headers=headers) as client:
+        client.cookies.set("infraflow", token)
+        rows = await_batch(client)
+        assert [r["status"] for r in rows] == [
+            "COMPLETED",
+            "FAILED",
+            *(["COMPLETED"] * 7),
+            "CANCELLED",
+            "QUEUED",
+        ]
+        for position, row in enumerate(rows[:9], 1):
+            assignment = row["assignment"]
+            assert assignment["batch"] == batch
+            assert assignment["position"] == position
+            assert assignment["policy"] == "SJF"
+            assert assignment["ram_limit"] == 6
+            assert [e["status"] for e in row["history"]] == [
+                "CREATED",
+                "QUEUED",
+                "RUNNING",
+                row["status"],
+            ]
+        assert all("assignment" not in row for row in rows[9:])
+    with TestClient(app, headers=headers) as client:
+        client.cookies.set("infraflow", token)
+        assert await_batch(client) == rows
+        assert dispatch(client, [ids[-1]]).status_code == 202
+        assert await_batch(client)[-1]["status"] == "COMPLETED"
 
 
 def test_dispatch_permissions(client):

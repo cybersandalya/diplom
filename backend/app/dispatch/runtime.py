@@ -1,4 +1,4 @@
-"""Одна явно запущенная очередь на локальный процесс API, два слота mock."""
+"""Один сохранённый запуск на стенд, один процесс API и два слота Mock."""
 
 import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from scheduling.policies import Config, Job, Policy, Worker, choose
-from sqlalchemy import select
+from sqlalchemy import null, select
 
 log = logging.getLogger(__name__)
 SPEED = 10
@@ -41,51 +41,116 @@ class Dispatcher:
         self.stopping = Event()
         self.controller = ThreadPoolExecutor(1, thread_name_prefix="dispatch")
         self.active = None
+        self.store = state.tables["dispatch_state"]
 
     def close(self):
-        self.stopping.set()
+        with self.guard:
+            self.stopping.set()
         self.controller.shutdown(wait=True)
 
-    def start(self, user, spec):
+    def orders(self, user, spec):
         table = self.state.tables["requests"]
+        return select(table).where(
+            table.c.owner == user.id,
+            table.c.mode == "mock",
+            table.c.id.in_(spec.ids),
+        )
+
+    def start(self, user, spec):
         with self.guard:
             if self.active or self.stopping.is_set():
                 raise HTTPException(409, "Пул занят. Дождитесь окончания запуска.")
-            with self.state.engine.connect() as conn:
-                rows = (
-                    conn.execute(
-                        select(table).where(
-                            table.c.owner == user.id,
-                            table.c.mode == "mock",
-                            table.c.status == "QUEUED",
-                            table.c.id.in_(spec.ids),
-                        )
-                    )
-                    .mappings()
-                    .all()
-                )
-            if len(rows) != len(spec.ids):
-                raise HTTPException(
-                    409, "Обновите список. Нужны разные заявки Mock из вашей очереди."
-                )
             batch = str(uuid4())
-            self.active = {
-                "owner": user.id,
-                "batch": batch,
-                "ids": spec.ids,
-                "policy": spec.policy.value,
-                "ram": spec.ram,
-            }
-            self.controller.submit(
-                self.run, batch, user, spec, [to_job(row) for row in rows]
-            )
+            with self.state.engine.begin() as conn:
+                # Условное обновление резервирует единственный пул до ответа 202.
+                changed = conn.execute(
+                    self.store.update()
+                    .where(self.store.c.batch.is_(None))
+                    .values(
+                        batch=batch, owner=user.id, spec=spec.model_dump(mode="json")
+                    )
+                )
+                if changed.rowcount != 1:
+                    raise HTTPException(409, "Пул занят сохранённым запуском.")
+                rows = conn.execute(self.orders(user, spec)).all()
+                if len(rows) != len(spec.ids) or any(
+                    r.status != "QUEUED" for r in rows
+                ):
+                    raise HTTPException(
+                        409,
+                        "Обновите список. Нужны разные заявки Mock из вашей очереди.",
+                    )
+                pending = [to_job(row) for row in rows]
+            self.launch(batch, user, spec, pending, 0, 0)
             return {"batch": batch}
 
-    def run(self, batch, user, spec, pending):
+    def restore(self):
+        """Вызывается до приёма запросов, когда прежний процесс уже остановлен."""
+        t = self.state.tables
+        assignments = t["assignments"]
+        with self.state.engine.begin() as conn:
+            saved = conn.execute(select(self.store)).one()
+            if saved.batch is None:
+                return
+            spec = Batch.model_validate(saved.spec)
+            users = t["users"]
+            user = conn.execute(
+                select(users.c.id).where(users.c.id == saved.owner)
+            ).one()
+            positions = dict(
+                conn.execute(
+                    select(assignments.c.request_id, assignments.c.position).where(
+                        assignments.c.batch == saved.batch
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            pending = []
+            for row in conn.execute(self.orders(user, spec)).all():
+                if row.status == "QUEUED":
+                    pending.append(to_job(row))
+                elif row.status == "RUNNING" and row.id in positions:
+                    message = (
+                        "Mock прерван аварийной остановкой API. Повтор не выполнялся."
+                    )
+                    self.transition(
+                        conn,
+                        t,
+                        row.id,
+                        user,
+                        "RUNNING",
+                        "FAILED",
+                        message,
+                        result={"message": message},
+                    )
+            if not pending:
+                self.release(conn, saved.batch)
+                return
+        self.launch(
+            saved.batch,
+            user,
+            spec,
+            pending,
+            max(positions.values(), default=0),
+            saved.elapsed,
+        )
+
+    def release(self, conn, batch):
+        conn.execute(
+            self.store.update()
+            .where(self.store.c.batch == batch)
+            .values(batch=None, owner=None, spec=null(), elapsed=0)
+        )
+
+    def launch(self, batch, user, spec, pending, position, elapsed):
+        self.active = {"owner": user.id, "batch": batch, **spec.model_dump(mode="json")}
+        self.controller.submit(self.run, batch, user, spec, pending, position, elapsed)
+
+    def run(self, batch, user, spec, pending, position, elapsed):
         start = monotonic()
         config = Config(ram=spec.ram)
         running = {}
-        position = 0
         try:
             with ThreadPoolExecutor(2, thread_name_prefix="mock") as pool:
                 while (pending or running) and not self.stopping.is_set():
@@ -101,19 +166,24 @@ class Dispatcher:
                         sum(j.cpu for j, _ in running.values()),
                         sum(j.ram for j, _ in running.values()),
                     )
+                    now = elapsed + int((monotonic() - start) * SPEED)
                     decision = choose(
                         spec.policy,
                         pending,
                         free,
-                        int((monotonic() - start) * SPEED),
+                        now,
                         used,
                         config,
                     )
                     if decision:
+                        if self.stopping.is_set():
+                            break
                         job, worker = decision
                         pending.remove(job)
                         try:
-                            self.claim(job, worker, user, spec, batch, position + 1)
+                            self.claim(
+                                job, worker, user, spec, batch, position + 1, now
+                            )
                         except HTTPException as exc:
                             if exc.status_code == 409:
                                 continue  # владелец успел отменить до захвата
@@ -124,16 +194,27 @@ class Dispatcher:
                         wait(running, return_when=FIRST_COMPLETED)
                     else:
                         raise ValueError("Нет допустимой заявки для пустого пула")
+                # При остановке или исключении оставляем снимок для восстановления.
+                if not pending and not running:
+                    with self.state.engine.begin() as conn:
+                        self.release(conn, batch)
         except Exception:
             log.exception("Остановка очереди %s", batch)
         finally:
             with self.guard:
                 self.active = None
 
-    def claim(self, job, worker, user, spec, batch, position):
+    def claim(self, job, worker, user, spec, batch, position, now):
         t = self.state.tables
         note = f"{spec.policy.value} · W{worker.id} · выбор №{position} · {job.cpu} vCPU, {job.ram} ГиБ · Mock ×{SPEED}"
         with self.state.engine.begin() as conn:
+            changed = conn.execute(
+                self.store.update()
+                .where(self.store.c.batch == batch)
+                .values(elapsed=now)
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("Запуск уже закрыт")
             self.transition(conn, t, job.id, user, "QUEUED", "RUNNING", note)
             conn.execute(
                 t["assignments"]

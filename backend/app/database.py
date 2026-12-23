@@ -1,5 +1,6 @@
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from alembic import command
@@ -52,6 +53,41 @@ def database(owner=False):
             db.execute("PRAGMA busy_timeout=10000")
 
     return engine
+
+
+@contextmanager
+def dispatcher_lock(engine):
+    """Второй API не должен считать живые задания остатками аварии."""
+    busy = "Для этой базы уже запущен диспетчер InfraFlow"
+    if engine.dialect.name == "postgresql":
+        # Сеансовая блокировка не требует держать открытую транзакцию.
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            if not conn.exec_driver_sql(
+                "SELECT pg_try_advisory_lock(31001)"
+            ).scalar_one():
+                raise RuntimeError(busy)
+            try:
+                yield
+            finally:
+                conn.exec_driver_sql("SELECT pg_advisory_unlock(31001)")
+        return
+
+    # SQLite на локальном диске. ОС снимает блокировку при выходе процесса.
+    path = Path(engine.url.database).resolve()
+    with open(str(path) + ".lock", "a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError(busy) from exc
+        yield
 
 
 def migrate(engine, revision="head"):
